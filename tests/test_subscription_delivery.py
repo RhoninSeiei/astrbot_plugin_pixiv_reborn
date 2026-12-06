@@ -33,7 +33,7 @@ class FakeScheduler:
     def start(self):
         self.running = True
 
-    def shutdown(self):
+    def shutdown(self, wait=True):
         self.running = False
 
 
@@ -154,14 +154,13 @@ def load_subscription_module():
     sys.modules[module_name] = subscription
     spec.loader.exec_module(subscription)
     # Real durable state must be isolated even though these fixtures reuse IDs.
-    from utils.delivery_guard import DeliveryLedger, guarded_send, delivery_status, unresolved_deliveries
+    from utils.delivery_guard import DeliveryLedger, guarded_send, delivery_status
 
     subscription._test_delivery_temp = tempfile.TemporaryDirectory()
     weakref.finalize(subscription, subscription._test_delivery_temp.cleanup)
     ledger = DeliveryLedger(Path(subscription._test_delivery_temp.name) / "delivery.db")
     subscription.guarded_send = functools.partial(guarded_send, ledger=ledger)
     subscription.delivery_status = functools.partial(delivery_status, ledger=ledger)
-    subscription.unresolved_deliveries = functools.partial(unresolved_deliveries, ledger=ledger)
     return subscription
 
 
@@ -539,8 +538,9 @@ class SubscriptionDeliveryTest(unittest.IsolatedAsyncioTestCase):
 
     async def _run_subscription_cleanup_case(self, *, force_forward, send_raises):
         subscription = load_subscription_module()
-        temp_dir = Path(__file__).resolve().parents[1] / ".tmp"
-        temp_dir.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="pixiv-subscription-test-")
+        self.addCleanup(temporary.cleanup)
+        temp_dir = Path(temporary.name)
         paths = [
             temp_dir / f"pixiv_subscription_{force_forward}_{send_raises}_{index}.jpg"
             for index in range(2)
@@ -568,6 +568,9 @@ class SubscriptionDeliveryTest(unittest.IsolatedAsyncioTestCase):
             return removed
 
         class FakeContext:
+            def get_platform_inst(self, platform_id):
+                return types.SimpleNamespace(meta=lambda: types.SimpleNamespace(name="aiocqhttp"))
+
             async def send_message(self, session_id, message):
                 if send_raises:
                     raise RuntimeError("send failed")
@@ -629,6 +632,9 @@ class SubscriptionDeliveryTest(unittest.IsolatedAsyncioTestCase):
             yield atomic_chain
 
         class FakeContext:
+            def get_platform_inst(self, platform_id):
+                return types.SimpleNamespace(meta=lambda: types.SimpleNamespace(name="aiocqhttp"))
+
             async def send_message(self, session_id, message):
                 sent_messages.append((session_id, message))
 

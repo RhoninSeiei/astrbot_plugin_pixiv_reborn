@@ -2,6 +2,7 @@ import asyncio
 import sys
 import types
 import unittest
+import tempfile
 from pathlib import Path
 
 
@@ -106,9 +107,10 @@ class PixivTempCleanupTest(unittest.IsolatedAsyncioTestCase):
         install_import_stubs()
         from utils import pixiv_utils
 
-        temp_parent = Path(__file__).resolve().parents[1] / ".tmp"
-        created_temp_parent = not temp_parent.exists()
-        temp_parent.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="pixiv-cleanup-test-")
+        self.addCleanup(temporary.cleanup)
+        temp_parent = Path(temporary.name)
+        created_temp_parent = False
         try:
             pixiv_utils._temp_dir = temp_parent
             pixiv_utils._config = types.SimpleNamespace(

@@ -141,7 +141,7 @@ class PixivSearchPlugin(Star):
             "name": "astrbot_plugin_pixiv_reborn",
             "author": "RhoninSeiei",
             "description": "Pixiv 图片搜索",
-            "version": "1.7.3",
+            "version": "1.7.4",
             "homepage": "https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn",
         }
 
@@ -571,7 +571,7 @@ class PixivSearchPlugin(Star):
         logger.info("Pixiv 搜索插件正在停用...")
         # 停止订阅服务
         if self.sub_service:
-            self.sub_service.stop()
+            await self.sub_service.stop()
         # 停止随机搜索服务
         if self.random_search_service:
             await self.random_search_service.stop()

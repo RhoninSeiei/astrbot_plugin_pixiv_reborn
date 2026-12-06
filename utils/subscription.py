@@ -11,7 +11,8 @@ from ..utils.pixiv_utils import (
 
 from .database import get_all_subscriptions, update_last_notified_id
 from .tag import build_detail_message
-from .delivery_guard import delivery_status, guarded_send, unresolved_deliveries
+from .delivery_guard import UNRESOLVED, delivery_status, guarded_send
+from .proactive_delivery import QQ_OFFICIAL, proactive_platform_name
 
 
 class SubscriptionService:
@@ -22,9 +23,12 @@ class SubscriptionService:
         self.context = context
         self.scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
         self.job = None
+        self._stopping = False
+        self._active_tasks = set()
 
     def start(self):
         """启动后台任务"""
+        self._stopping = False
         if not self.scheduler.running:
             self.job = self.scheduler.add_job(
                 self.check_subscriptions,
@@ -35,14 +39,34 @@ class SubscriptionService:
             )
             self.scheduler.start()
 
-    def stop(self):
+    async def stop(self):
         """停止后台任务"""
+        self._stopping = True
         if self.scheduler.running:
-            self.scheduler.shutdown()
+            self.scheduler.shutdown(wait=False)
+            # AsyncIOScheduler dispatches shutdown through the event loop.
+            await asyncio.sleep(0)
             logger.info("订阅检查服务已停止。")
+        tasks = tuple(task for task in self._active_tasks if task is not asyncio.current_task())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def check_subscriptions(self):
         """检查所有订阅并推送更新"""
+        if getattr(self, "_stopping", False):
+            return
+        if not hasattr(self, "_active_tasks"):
+            self._active_tasks = set()
+        task = asyncio.current_task()
+        self._active_tasks.add(task)
+        try:
+            await self._check_subscriptions()
+        finally:
+            self._active_tasks.discard(task)
+
+    async def _check_subscriptions(self):
         if not await self.client_wrapper.authenticate():
             logger.error("订阅检查失败：Pixiv API 认证失败。")
             return
@@ -92,17 +116,6 @@ class SubscriptionService:
 
     async def check_artist_updates(self, sub, illusts=None):
         """按当前订阅的游标处理作品；直接调用时仍独立查询。"""
-        if getattr(sub, "session_id", None):
-            try:
-                unresolved = await unresolved_deliveries(sub.session_id)
-            except Exception as error:
-                logger.error(f"订阅投递账本读取失败，保留游标: {error}")
-                return
-            # The API only returns its latest window. Missing uncertain IDs must
-            # not be skipped; conservatively pause all affected session cursors.
-            if any(row["illust_id"] > sub.last_notified_illust_id for row in unresolved):
-                logger.warning(f"订阅会话 {sub.session_id} 存在未决投递，保留游标等待核实")
-                return
         if illusts is None:
             illusts = await self.fetch_artist_illusts(sub.target_id)
 
@@ -116,8 +129,7 @@ class SubscriptionService:
         if new_illusts:
             new_illusts.reverse()
             for illust in new_illusts:
-                # Resolve uncertainty before filtering: changed exclusions must not
-                # skip an unresolved item and advance later cursors past it.
+                # The durable work-level block survives advancing the artist cursor.
                 if getattr(sub, "session_id", None):
                     try:
                         rows = await delivery_status(sub.session_id, [illust.id])
@@ -125,9 +137,9 @@ class SubscriptionService:
                         logger.error(f"订阅投递账本读取失败，保留游标: {error}")
                         break
                     row = rows.get(illust.id)
-                    if row and row["state"] in ("pending", "unknown"):
-                        logger.warning(f"订阅作品 {illust.id} 投递待核实，保留游标并停止本批次")
-                        break
+                    if row and row["state"] in UNRESOLVED:
+                        logger.debug(f"跳过待核实的订阅作品 {illust.id}，保留其投递记录")
+                        continue
                     if row and row["state"] == "sent":
                         update_last_notified_id(
                             sub.chat_id, sub.sub_type, sub.target_id, illust.id
@@ -160,11 +172,18 @@ class SubscriptionService:
         """发送更新通知，返回图片是否发送成功。"""
         image_sent = False
         try:
+            platform_name = proactive_platform_name(self.context, sub.session_id)
+            if self.pixiv_config.subscription_force_forward and platform_name != "aiocqhttp":
+                logger.warning("当前平台不支持 Pixiv 强制合并转发，未发送且保留订阅游标。")
+                return False
+            if platform_name in QQ_OFFICIAL:
+                logger.warning("当前 QQ 官方适配器缺少可核实的主动投递回执，暂不发送 Pixiv 订阅，保留游标。")
+                return False
             rows = await delivery_status(sub.session_id, [illust.id])
             row = rows.get(illust.id)
             if row and row["state"] == "sent":
                 return True
-            if row and row["state"] in ("pending", "unknown"):
+            if row and row["state"] in UNRESOLVED:
                 return False
             # 导入 MessageChain 类
             from astrbot.core.message.message_event_result import MessageChain

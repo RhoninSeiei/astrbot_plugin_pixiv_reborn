@@ -64,6 +64,7 @@ class SubscribeCommandsTest(unittest.IsolatedAsyncioTestCase):
             get_group_id=lambda: "group1",
             get_sender_id=lambda: "sender1",
             plain_result=lambda text: text,
+            unified_msg_origin="qq:GroupMessage:group1",
         )
 
     async def collect(self, command, value):
@@ -79,6 +80,11 @@ class SubscribeCommandsTest(unittest.IsolatedAsyncioTestCase):
                          (self.client.user_detail, 123))
         self.assertEqual(self.wrapper.call_pixiv_api.await_args_list[1].args,
                          (self.client.user_illusts, 123))
+
+    async def test_subscription_keeps_core_session_address_without_reconstruction(self):
+        self.event.unified_msg_origin = "qq:GroupMessage:synthetic_agent_group1"
+        await self.collect(self.handler.pixiv_subscribe_add, "123")
+        self.assertEqual(self.module.add_subscription.call_args.args[1], self.event.unified_msg_origin)
 
     async def test_legacy_leading_zero_subscription_can_be_removed_and_not_duplicated(self):
         self.module.list_subscriptions.return_value = [

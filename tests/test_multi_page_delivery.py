@@ -3,6 +3,7 @@ import importlib.util
 import sys
 import types
 import unittest
+import tempfile
 from pathlib import Path
 
 
@@ -201,9 +202,10 @@ class MultiPageDeliveryTest(unittest.IsolatedAsyncioTestCase):
             use_image_proxy=False,
             proxy="",
         )
-        self.temp_dir = Path(__file__).resolve().parents[1] / ".tmp"
-        self.created_temp_dir = not self.temp_dir.exists()
-        self.temp_dir.mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="pixiv-image-test-")
+        self.addCleanup(temporary.cleanup)
+        self.temp_dir = Path(temporary.name)
+        self.created_temp_dir = False
         self.pixiv_utils._temp_dir = self.temp_dir
         self.original_smart_clean = self.pixiv_utils.smart_clean_temp_dir
         self.pixiv_utils.smart_clean_temp_dir = self._noop_smart_clean

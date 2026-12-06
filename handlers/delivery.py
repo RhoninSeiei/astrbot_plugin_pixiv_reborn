@@ -45,7 +45,11 @@ async def handle_delivery_command(event, action, argument=""):
             ledger.reconcile, session, [illust_id], row["attempt_token"], resolution,
             "Chat administrator confirmed delivery" if resolution == "sent" else "Chat administrator explicitly authorized retry",
         )
-        text = "已记录送达，下轮订阅检查将恢复处理。" if resolution == "sent" else "已解除此作品的重发限制；下轮推送可再次尝试，本次未发送图片。"
+        text = (
+            "已记录此作品送达，不会因此补推。"
+            if resolution == "sent"
+            else "已解除此作品的重发限制，本次未发送图片。订阅游标已越过的作品不会自动补推。"
+        )
         yield event.plain_result(text)
     except Exception:
         yield event.plain_result("发送记录读取或更新失败，未解除防重限制。请稍后核查。")

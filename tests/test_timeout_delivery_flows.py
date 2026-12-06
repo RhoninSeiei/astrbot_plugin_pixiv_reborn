@@ -54,6 +54,26 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
         service.context = types.SimpleNamespace(send_message=self.transport)
         return random_search, service, helper._make_config(random_search, return_count=2)
 
+    async def test_qq_official_without_receipt_blocks_random_send_and_fallback(self):
+        module, service, config = self.random_service()
+        for name in ("qq_official", "qq_official_webhook"):
+            with self.subTest(platform=name):
+                service.context.get_platform_inst = lambda _: types.SimpleNamespace(
+                    meta=lambda: types.SimpleNamespace(name=name),
+                )
+                self.generated.clear()
+                with patch.object(delivery_guard, "get_delivery_ledger", return_value=self.ledger), \
+                     patch.object(module, "send_pixiv_image", self.image), \
+                     patch.object(module.random, "shuffle", lambda items: None):
+                    result = await service._send_random_illusts_with_fallback(
+                        "42", self.session, "tag", "test", [FakeIllust(1), FakeIllust(2)], config
+                    )
+                self.assertFalse(result.completed)
+                self.assertEqual((result.sent_count, result.sent_image_count), (0, 0))
+                self.assertEqual(len(self.generated), 1)
+                self.assertEqual(self.messages, [])
+                self.assertEqual(self.ledger.status(self.session, [1, 2]), {})
+
     async def test_random_unknown_stops_retry_fallback_and_new_service_schedule(self):
         module, service, config = self.random_service()
         with patch.object(delivery_guard, "get_delivery_ledger", return_value=self.ledger), \
@@ -173,11 +193,10 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
             module,
             guarded_send=functools.partial(delivery_guard.guarded_send, ledger=self.ledger),
             delivery_status=functools.partial(delivery_guard.delivery_status, ledger=self.ledger),
-            unresolved_deliveries=functools.partial(delivery_guard.unresolved_deliveries, ledger=self.ledger),
             send_pixiv_image=self.image,
         )
 
-    async def test_subscription_unknown_freezes_cursor_even_if_later_filter_changes(self):
+    async def test_subscription_unknown_is_not_replayed_or_consumed_by_filters(self):
         module, service = self.subscription_service()
         cursors = []
         with self.bind_guard(module), \
@@ -186,27 +205,60 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
             await service.check_artist_updates(self.sub(), [FakeIllust(3), FakeIllust(2), FakeIllust(1)])
             self.assertEqual(cursors, [])
             self.assertEqual([row[0] for row in self.generated], [1])
-            # Changing exclusions cannot skip unresolved ID 1 and commit ID 2/3.
+            unresolved = self.ledger.status(self.session, [1])[1]
             self.error = None
-            with patch.object(module, "filter_items", return_value=([], [])):
+            with patch.object(module, "filter_items", return_value=([], [])) as filter_items:
                 await service.check_artist_updates(self.sub(), [FakeIllust(3), FakeIllust(2), FakeIllust(1)])
-            self.assertEqual(cursors, [])
+            self.assertEqual([call.args[0][0].id for call in filter_items.call_args_list], [2, 3])
+            self.assertEqual(cursors, [2, 3])
             self.assertEqual(len(self.messages), 1)
+            self.assertEqual(self.ledger.status(self.session, [1])[1], unresolved)
 
-    async def test_subscription_unknown_outside_latest_window_still_blocks_cursor(self):
+    async def test_subscription_other_artist_and_latest_window_resume_without_touching_unknown(self):
         module, service = self.subscription_service()
         cursors = []
         with self.bind_guard(module), \
-             patch.object(module, "update_last_notified_id", side_effect=lambda *args: cursors.append(args[-1])):
-            await service.check_artist_updates(self.sub(), [FakeIllust(1)])
+             patch.object(module, "update_last_notified_id", side_effect=lambda *args: cursors.append(args[-2:])), \
+             patch.object(module.asyncio, "sleep", new=AsyncMock()):
+            await service.check_artist_updates(self.sub(), [FakeIllust(100)])
+            unresolved = self.ledger.status(self.session, [100])[100]
             self.error = None
-            # ID 1 has disappeared from the API's newest-30 page.
-            await service.check_artist_updates(self.sub(), [FakeIllust(32), FakeIllust(31)])
-            with patch.object(module, "filter_items", return_value=([], [])):
-                await service.check_artist_updates(self.sub(), [FakeIllust(33)])
-        self.assertEqual(cursors, [])
-        self.assertEqual([entry[0] for entry in self.generated], [1])
-        self.assertEqual(len(self.messages), 1)
+            other = self.sub()
+            other.target_id = "8"
+            await service.check_artist_updates(other, [FakeIllust(99)])
+            # The original uncertain work also falls outside its own latest page.
+            await service.check_artist_updates(self.sub(), [FakeIllust(131)])
+        self.assertEqual(cursors, [("8", 99), ("7", 131)])
+        self.assertEqual([entry[0] for entry in self.generated], [100, 99, 131])
+        self.assertEqual(len(self.messages), 3)
+        self.assertEqual(self.ledger.status(self.session, [100])[100], unresolved)
+
+    async def test_subscription_pending_and_partial_acceptance_are_not_replayed(self):
+        module, service = self.subscription_service()
+        self.error = None
+        self.ledger.begin(self.session, [1])
+        accepted_parts = []
+
+        async def partially_accepted():
+            accepted_parts.append("first image")
+            raise TimeoutError("outcome of the whole message is unknown")
+
+        partial = await delivery_guard.guarded_send(
+            self.session, [2], partially_accepted, ledger=self.ledger
+        )
+        self.assertEqual(partial.status, "unknown")
+        unresolved = self.ledger.status(self.session, [1, 2])
+        cursors = []
+        with self.bind_guard(module), \
+             patch.object(module, "update_last_notified_id", side_effect=lambda *args: cursors.append(args[-1])), \
+             patch.object(module.asyncio, "sleep", new=AsyncMock()):
+            await service.check_artist_updates(self.sub(), [FakeIllust(2), FakeIllust(1)])
+            self.assertEqual(cursors, [])
+            await service.check_artist_updates(self.sub(), [FakeIllust(3), FakeIllust(2), FakeIllust(1)])
+        self.assertEqual(cursors, [3])
+        self.assertEqual([entry[0] for entry in self.generated], [3])
+        self.assertEqual(self.ledger.status(self.session, [1, 2]), unresolved)
+        self.assertEqual(accepted_parts, ["first image"])
 
     async def test_random_outer_source_fallback_stops_after_unknown(self):
         module, service, config = self.random_service()
@@ -265,7 +317,7 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cursors, [1])
         self.assertEqual(len(self.messages), 1)
 
-    async def test_subscription_post_send_finalize_failure_freezes_and_blocks_reload(self):
+    async def test_subscription_post_send_finalize_failure_blocks_only_that_work_after_reload(self):
         module, service = self.subscription_service()
         self.error = None
 
@@ -280,10 +332,19 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
         with self.bind_guard(module), \
              patch.object(module, "update_last_notified_id", side_effect=lambda *args: cursors.append(args[-1])):
             await service.check_artist_updates(self.sub(), [FakeIllust(2), FakeIllust(1)])
-            await service.check_artist_updates(self.sub(), [FakeIllust(2), FakeIllust(1)])
-        self.assertEqual(cursors, [])
-        self.assertEqual(len(self.messages), 1)
-        self.assertEqual(self.ledger.status(self.session, [1])[1]["state"], "pending")
+        pending = self.ledger.status(self.session, [1])[1]
+        self.assertEqual(pending["state"], "pending")
+        with closing(sqlite3.connect(self.ledger.path)) as db, db:
+            db.execute("DROP TRIGGER deny_finish")
+        reloaded_module, reloaded = self.subscription_service()
+        with self.bind_guard(reloaded_module), \
+             patch.object(reloaded_module, "update_last_notified_id", side_effect=lambda *args: cursors.append(args[-1])), \
+             patch.object(reloaded_module.asyncio, "sleep", new=AsyncMock()):
+            await reloaded.check_artist_updates(self.sub(), [FakeIllust(2), FakeIllust(1)])
+        self.assertEqual(cursors, [2])
+        self.assertEqual([entry[0] for entry in self.generated], [1, 2])
+        self.assertEqual(len(self.messages), 2)
+        self.assertEqual(self.ledger.status(self.session, [1])[1], pending)
 
     async def test_subscription_concurrent_prechecks_unsent_do_not_duplicate_after_first_finishes(self):
         module, service = self.subscription_service()

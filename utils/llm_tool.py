@@ -40,6 +40,11 @@ async def _call_pixiv_api(pixiv_client_wrapper, func, *args, **kwargs):
     return await asyncio.to_thread(func, *args, **kwargs)
 
 
+def _allows_platform_output(context):
+    agent = context if hasattr(context, "event") else getattr(context, "context", context)
+    return getattr(agent, "send_to_user", True) is not False
+
+
 def bind_tools_to_plugin_module(tools, module_path: str) -> None:
     """Bind dynamically created tools back to the plugin's main module."""
     if not module_path:
@@ -137,6 +142,8 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
     async def call(
         self, context: ContextWrapper[AstrAgentContext], **kwargs
     ) -> ToolExecResult:
+        if not _allows_platform_output(context):
+            return "当前代理运行不允许向聊天平台发送图片或文件，未执行 Pixiv 搜索。"
         try:
             query = str(kwargs.get("query", "") or "").strip()
             source_text = str(kwargs.get("source_text", "") or "").strip()
@@ -723,6 +730,8 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
     ) -> ToolExecResult:
         try:
             query = kwargs.get("query", "")
+            if not _allows_platform_output(context):
+                return "当前代理运行不允许向聊天平台发送图片或文件，未执行 Pixiv 搜索。"
             resolve_content_mode(
                 getattr(self.pixiv_config, "r18_mode", "过滤 R18"),
                 kwargs.get("filters", "safe"),

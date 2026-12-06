@@ -45,9 +45,7 @@ class SubscribeHandler:
             yield event.plain_result(f"当前会话已经订阅画师 {artist_id}。")
             return
 
-        platform_name = event.platform_meta.id
-        message_type = event.get_message_type().value
-        session_id = f"{platform_name}:{message_type}:{event.get_group_id() or event.get_sender_id()}"
+        session_id = event.unified_msg_origin
 
         sub_type = "artist"
         target_name = artist_id

@@ -4,6 +4,7 @@ import importlib.util
 import sys
 import types
 import unittest
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -249,11 +250,12 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(received), 7)
 
     async def test_local_astrbot_command_filter_full_tail(self):
-        source = ROOT.parent / "AstrBot/astrbot/core/star/filter/command.py"
+        source = Path(os.environ.get("ASTRBOT_TEST_ROOT", str(ROOT.parent / "AstrBot"))) / "astrbot/core/star/filter/command.py"
         if not source.is_file():
             self.skipTest("Adjacent AstrBot source is not available")
         prefix = "chat_commands_core_test"
         stubs = {
+            "astrbot.core.i18n": module("astrbot.core.i18n", get_config_locale=lambda cfg: "zh-CN", translate=lambda key, *args, **kwargs: key),
             "astrbot.core.config": module("astrbot.core.config", AstrBotConfig=object),
             "astrbot.core.platform.astr_message_event": module(
                 "astrbot.core.platform.astr_message_event", AstrMessageEvent=object
@@ -417,7 +419,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
             event.stop_event.assert_not_called()
 
     async def test_actual_core_regex_only_matches_complete_quote_phrases(self):
-        source = ROOT.parent / "AstrBot/astrbot/core/star/filter/regex.py"
+        source = Path(os.environ.get("ASTRBOT_TEST_ROOT", str(ROOT.parent / "AstrBot"))) / "astrbot/core/star/filter/regex.py"
         if not source.is_file():
             self.skipTest("Adjacent AstrBot source is not available")
         name = "quote_regex_core_test"

@@ -47,6 +47,7 @@ from .group_send_lock import get_group_send_lock, get_group_send_lock_registry
 from .random_schedule import normalize_schedule_time
 from .random_group_config import resolve_random_search_runtime_config
 from .delivery_guard import guarded_send, recent_sent_illust_ids
+from .proactive_delivery import QQ_OFFICIAL, proactive_platform_name
 
 
 @dataclass
@@ -65,7 +66,7 @@ class RandomIllustDeliveryResult:
 
 
 class _RandomDeliveryUnresolved(Exception):
-    """Stop retry and candidate/source fallback after ambiguous delivery."""
+    """Stop retry and candidate/source fallback after a delivery-policy block."""
 
 
 class RandomSearchService:
@@ -321,6 +322,9 @@ class RandomSearchService:
                 return await self.context.send_message(session_id, chain)
 
         try:
+            if proactive_platform_name(self.context, session_id) in QQ_OFFICIAL:
+                logger.warning("当前 QQ 官方适配器缺少可核实的主动投递回执，暂不执行 Pixiv 随机推送。")
+                raise _RandomDeliveryUnresolved("QQ Official receipt unavailable")
             outcome = await guarded_send(
                 session_id, illust_ids, transport,
                 sent_retention_days=self._sent_retention_days(),

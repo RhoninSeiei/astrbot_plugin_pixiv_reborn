@@ -3,6 +3,7 @@ import sys
 import types
 import unittest
 import tempfile
+import os
 from pathlib import Path
 
 
@@ -18,6 +19,7 @@ ASTRBOT_ROOT = (
     if (CONTAINER_ASTRBOT_ROOT / "astrbot").is_dir()
     else PROJECT_ROOT / "AstrBot"
 )
+ASTRBOT_ROOT = Path(os.environ.get("ASTRBOT_TEST_ROOT", str(ASTRBOT_ROOT)))
 if str(ASTRBOT_ROOT) not in sys.path:
     sys.path.insert(0, str(ASTRBOT_ROOT))
 
@@ -122,7 +124,12 @@ def install_pixiv_utils_stub():
 
 def load_v4273_runtime():
     from astrbot.core.agent.run_context import ContextWrapper
-    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    try:
+        from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+    except ModuleNotFoundError as error:
+        if error.name != "astrbot.core.astr_agent_tool_exec":
+            raise
+        from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
     from astrbot.core.provider.func_tool_manager import (
         FunctionToolManager,
         _PermissionGuardedTool,
@@ -338,6 +345,23 @@ class PixivIllustSearchToolTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(props["filters"]["default"], "safe")
         self.assertIn("主 Pixiv tag", props["query"]["description"])
         self.assertIn("仅用于诊断", props["source_text"]["description"])
+
+    async def test_agent_output_disabled_never_authenticates_or_sends(self):
+        from unittest.mock import AsyncMock
+        from astrbot.core.agent.run_context import ContextWrapper
+
+        for tool_type in (self.llm_tool.PixivIllustSearchTool, self.llm_tool.PixivNovelSearchTool):
+            for wrapped in (True, False):
+                event = FakeEvent(group_id="group-1")
+                context = types.SimpleNamespace(event=event, context=object(), send_to_user=False)
+                wrapper = types.SimpleNamespace(authenticate=AsyncMock(return_value=True))
+                client = FakePixivClient()
+                tool = tool_type(pixiv_client=client, pixiv_config=FakePixivConfig(), pixiv_client_wrapper=wrapper)
+                result = await tool.call(ContextWrapper(context) if wrapped else context, query="Atlanta(艦隊これくしょん)")
+                self.assertIn("不允许", result)
+                wrapper.authenticate.assert_not_awaited()
+                self.assertEqual(client.calls, [])
+                self.assertEqual(event.sent, [])
 
     def test_llm_content_policy_cannot_override_config(self):
         tool = self.llm_tool.PixivIllustSearchTool(pixiv_config=FakePixivConfig())
@@ -1059,6 +1083,8 @@ class PixivV4273NativeToolTest(unittest.IsolatedAsyncioTestCase):
         try:
             v4273_runtime = load_v4273_runtime()
         except (ImportError, AttributeError) as exc:
+            if os.environ.get("ASTRBOT_TEST_ROOT"):
+                raise
             cls.runtime = None
             cls.skip_reason = f"AstrBot v4.27.3 runtime unavailable: {exc}"
             return
@@ -1119,7 +1145,7 @@ class PixivV4273NativeToolTest(unittest.IsolatedAsyncioTestCase):
     def _install_permission_check(self, manager):
         state = types.SimpleNamespace(error=None, calls=[])
 
-        async def check_permission(name, context):
+        async def check_permission(name, context, *args, **kwargs):
             state.calls.append((name, context))
             return state.error
 

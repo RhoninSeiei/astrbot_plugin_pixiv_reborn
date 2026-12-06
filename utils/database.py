@@ -398,6 +398,7 @@ def update_last_notified_id(chat_id: str, sub_type: str, target_id: str, new_id:
             (Subscription.chat_id == chat_id)
             & (Subscription.sub_type == sub_type)
             & (Subscription.target_id == target_id)
+            & (Subscription.last_notified_illust_id < new_id)
         )
         query.execute()
     except Exception as e:
