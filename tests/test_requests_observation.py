@@ -20,7 +20,9 @@ ADDRESS = ("proxy.invalid", 7890)
 
 class FixtureSocket:
     def __init__(self, status):
-        self.response = f"HTTP/1.1 {status} Fixture\r\nContent-Length: 0\r\n\r\n".encode()
+        self.response = (
+            f"HTTP/1.1 {status} Fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ).encode()
 
     def settimeout(self, value):
         pass
@@ -78,7 +80,7 @@ class RequestsObservationTests(unittest.TestCase):
             tcp, observed_error = self.attempt.observe_sync_proxy_dial.call_args.args
             self.assertIsInstance(tcp, HTTPConnection)
             self.assertEqual((tcp.host, tcp.port), ADDRESS)
-            self.assertIs(observed_error, cause)
+            self.assertIs(observed_error.__cause__, cause)
         self.assertEqual(self.attempt.observe_sync_proxy_dial.call_count, 3)
         self.assertEqual(self.reporter.report_proxy_failure.call_count, 3)
         self.reporter.begin_proxy_attempt.assert_called_with(component="plugin", target="pixiv")

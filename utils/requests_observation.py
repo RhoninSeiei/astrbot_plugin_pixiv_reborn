@@ -59,7 +59,7 @@ def _proxy_dial_failure(error, endpoint):
     if route and (route.host.lower(), route.port) == endpoint and (
         connection.host.lower(), connection.port
     ) == endpoint:
-        return connection, cause
+        return connection, transport_error
     return None
 
 
