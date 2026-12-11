@@ -17,6 +17,7 @@ from pixivpy3 import AppPixivAPI
 from .config import PixivConfig
 from .tag import filter_illusts_with_reason, FilterConfig
 from .config import smart_clean_temp_dir, clean_temp_dir
+from .proxy_observation import REQUEST_FAILED, observed_get
 
 try:
     from PIL import Image as PILImage
@@ -27,16 +28,18 @@ except Exception:
 # 全局变量，需要在模块初始化时设置
 _config = None
 _temp_dir = None
+_context = None
 PIXIV_IMAGE_PROXY = "i.pixiv.re"
 MULTI_PAGE_FULL_LIMIT = 9
 MULTI_PAGE_OVERFLOW_COUNT = 3
 
 
-def init_pixiv_utils(client: AppPixivAPI, config: PixivConfig, temp_dir: Path):
+def init_pixiv_utils(client: AppPixivAPI, config: PixivConfig, temp_dir: Path, *, context=None):
     """初始化 PixivUtils 模块的全局变量"""
-    global _config, _temp_dir
+    global _config, _temp_dir, _context
     _config = config
     _temp_dir = temp_dir
+    _context = context
 
 
 def get_proxied_image_url(original_url: str, use_proxy: bool = True) -> str:
@@ -517,8 +520,10 @@ async def download_image(
         # 添加超时控制
         timeout = aiohttp.ClientTimeout(total=45, connect=10, sock_read=30)
 
-        async with session.get(
+        async with observed_get(
+            session,
             actual_url,
+            context=_context,
             headers=default_headers,
             proxy=_config.proxy or None,
             timeout=timeout,
@@ -731,7 +736,7 @@ async def send_ugoira(
 
     except Exception as e:
         logger.error(f"Pixiv 插件：处理动图时发生错误 - {e}")
-        yield event.plain_result(f"处理动图时发生错误: {str(e)}")
+        yield event.plain_result(REQUEST_FAILED)
 
 
 async def _convert_ugoira_to_gif(zip_data, metadata, safe_title, illust_id):

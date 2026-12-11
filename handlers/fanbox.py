@@ -10,6 +10,7 @@ from astrbot.api.event import AstrMessageEvent
 import astrbot.api.message_components as Comp
 
 from ..utils.help import get_help_message
+from ..utils.proxy_observation import REQUEST_FAILED, observed_get
 from ..utils.pixiv_utils import (
     download_image,
     _build_image_from_bytes,
@@ -47,8 +48,9 @@ class FanboxHandler:
         re.IGNORECASE,
     )
 
-    def __init__(self, pixiv_config):
+    def __init__(self, pixiv_config, *, context=None):
         self.pixiv_config = pixiv_config
+        self.context = context
         self._nekohouse_creators_cache: list[dict[str, Any]] | None = None
 
     def _missing_sessid_help(self) -> str:
@@ -119,8 +121,8 @@ class FanboxHandler:
 
         timeout = aiohttp.ClientTimeout(total=timeout_seconds)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                url, headers=headers, proxy=self._get_proxy()
+            async with observed_get(
+                session, url, context=self.context, headers=headers, proxy=self._get_proxy()
             ) as resp:
                 raw = await resp.text()
                 if resp.status != 200:
@@ -137,8 +139,8 @@ class FanboxHandler:
         }
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                url, headers=headers, proxy=self._get_proxy()
+            async with observed_get(
+                session, url, context=self.context, headers=headers, proxy=self._get_proxy()
             ) as resp:
                 raw = await resp.text()
                 if resp.status != 200:
@@ -219,13 +221,8 @@ class FanboxHandler:
 
         message_tail = text_message
         if failed_urls:
-            preview = "\n".join(failed_urls[:3])
-            more = ""
-            if len(failed_urls) > 3:
-                more = f"\n... 还有 {len(failed_urls) - 3} 张发送失败"
             message_tail += (
-                f"\n\n部分图片发送失败（{len(failed_urls)}/{len(target_images)}）:\n"
-                f"{preview}{more}"
+                f"\n\n部分图片未能发送（{len(failed_urls)}/{len(target_images)}）。"
             )
 
         if image_components:
@@ -472,8 +469,8 @@ class FanboxHandler:
 
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                url, params=params, headers=headers, proxy=self._get_proxy()
+            async with observed_get(
+                session, url, context=self.context, params=params, headers=headers, proxy=self._get_proxy()
             ) as resp:
                 raw = await resp.text()
                 if resp.status != 200:
@@ -508,8 +505,8 @@ class FanboxHandler:
 
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(
-                url, headers=headers, proxy=self._get_proxy()
+            async with observed_get(
+                session, url, context=self.context, headers=headers, proxy=self._get_proxy()
             ) as resp:
                 html = await resp.text()
                 if resp.status != 200:
@@ -1093,7 +1090,7 @@ class FanboxHandler:
                 return
             except Exception as e:
                 logger.error(f"Pixiv 插件：Nekohouse 推荐创作者失败 - {e}")
-                yield event.plain_result(f"获取 Fanbox 推荐创作者失败: {e}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
         try:
@@ -1119,7 +1116,7 @@ class FanboxHandler:
         except Exception as e:
             logger.error(f"Pixiv 插件：获取 Fanbox 推荐创作者失败 - {e}")
             if mode == "official":
-                yield event.plain_result(f"获取 Fanbox 推荐创作者失败: {e}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
             # auto 模式下，官方失败回退 Nekohouse
@@ -1157,9 +1154,7 @@ class FanboxHandler:
                 logger.error(
                     f"Pixiv 插件：推荐创作者回退 Nekohouse 失败 - {fallback_error}"
                 )
-                yield event.plain_result(
-                    f"获取 Fanbox 推荐创作者失败: {e}\nNekohouse 回退失败: {fallback_error}"
-                )
+                yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_fanbox_artist(self, event: AstrMessageEvent, args: str = ""):
         """按 Nekohouse artists 逻辑搜索 Fanbox 创作者。"""
@@ -1186,7 +1181,7 @@ class FanboxHandler:
             yield event.plain_result(msg)
         except Exception as e:
             logger.error(f"Pixiv 插件：Fanbox artists 搜索失败 - {e}")
-            yield event.plain_result(f"Fanbox artists 搜索失败: {e}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_fanbox_creator(self, event: AstrMessageEvent, args: str = ""):
         """获取 Fanbox 创作者信息和最近帖子。"""
@@ -1244,7 +1239,7 @@ class FanboxHandler:
                 return
             except Exception as e:
                 logger.error(f"Pixiv 插件：Nekohouse 创作者查询失败 - {e}")
-                yield event.plain_result(f"获取 Fanbox 创作者失败: {e}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
         try:
@@ -1327,7 +1322,7 @@ class FanboxHandler:
         except Exception as e:
             logger.error(f"Pixiv 插件：获取 Fanbox 创作者失败 - {e}")
             if mode == "official":
-                yield event.plain_result(f"获取 Fanbox 创作者失败: {e}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
             try:
                 msg, cover_images = await self._build_nekohouse_creator_message(
@@ -1345,9 +1340,7 @@ class FanboxHandler:
                 logger.error(
                     f"Pixiv 插件：Nekohouse 回退获取创作者失败 - {fallback_error}"
                 )
-                yield event.plain_result(
-                    f"获取 Fanbox 创作者失败: {e}\nNekohouse 回退也失败: {fallback_error}"
-                )
+                yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_fanbox_post(self, event: AstrMessageEvent, args: str = ""):
         """获取 Fanbox 帖子详情。"""
@@ -1383,7 +1376,7 @@ class FanboxHandler:
                 return
             except Exception as e:
                 logger.error(f"Pixiv 插件：Nekohouse 帖子查询失败 - {e}")
-                yield event.plain_result(f"获取 Fanbox 帖子失败: {e}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
         try:
@@ -1461,20 +1454,9 @@ class FanboxHandler:
         except Exception as e:
             logger.error(f"Pixiv 插件：获取 Fanbox 帖子失败 - {e}")
             if mode == "official":
-                hint = (
-                    "可能原因: Cloudflare 校验、帖子权限不足或 Fanbox 会话缺失。"
-                    " 建议配置 fanbox_cookie(含 cf_clearance + FANBOXSESSID) 与 fanbox_user_agent。"
-                    " 可先用 /pixiv_fanbox_creator <creatorId> 查看可见帖子。"
-                )
-                if not self.pixiv_config.fanbox_sessid:
-                    yield event.plain_result(
-                        f"获取 Fanbox 帖子失败: {e}\n{hint}\n\n{self._missing_sessid_help()}"
-                    )
-                    return
-                yield event.plain_result(f"获取 Fanbox 帖子失败: {e}\n{hint}")
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
-            fallback_error: Exception | None = None
             try:
                 msg, images = await self._build_nekohouse_post_message(
                     text, post_id, user_id_from_input
@@ -1489,20 +1471,6 @@ class FanboxHandler:
                     yield result
                 return
             except Exception as ex:
-                fallback_error = ex
                 logger.error(f"Pixiv 插件：Nekohouse 回退获取帖子失败 - {ex}")
 
-            hint = (
-                "可能原因: Cloudflare 校验、帖子权限不足或 Fanbox 会话缺失。"
-                " 建议配置 fanbox_cookie(含 cf_clearance + FANBOXSESSID) 与 fanbox_user_agent。"
-                " 可先用 /pixiv_fanbox_creator <creatorId> 查看可见帖子。"
-            )
-            if fallback_error is not None:
-                hint += f"\nNekohouse 回退失败: {fallback_error}"
-            if not self.pixiv_config.fanbox_sessid:
-                yield event.plain_result(
-                    f"获取 Fanbox 帖子失败: {e}\n{hint}\n\n{self._missing_sessid_help()}"
-                )
-                return
-
-            yield event.plain_result(f"获取 Fanbox 帖子失败: {e}\n{hint}")
+            yield event.plain_result(REQUEST_FAILED)

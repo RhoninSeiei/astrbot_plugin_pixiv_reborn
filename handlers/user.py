@@ -6,6 +6,7 @@ from ..utils.pixiv_utils import (
     send_forward_message,
 )
 from ..utils.help import get_help_message
+from ..utils.proxy_observation import REQUEST_FAILED
 from ..utils.tag import (
     build_detail_message,
     FilterConfig,
@@ -105,7 +106,7 @@ class UserHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：搜索用户时发生错误 - {e}")
-            yield event.plain_result(f"搜索用户时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_user_detail(self, event: AstrMessageEvent, user_id: str = ""):
         """获取 Pixiv 用户详情"""
@@ -165,7 +166,7 @@ class UserHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取用户详情时发生错误 - {e}")
-            yield event.plain_result(f"获取用户详情时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_user_illusts(self, event: AstrMessageEvent, user_id: str = ""):
         """获取指定用户的作品"""
@@ -244,4 +245,4 @@ class UserHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取用户作品时发生错误 - {e}")
-            yield event.plain_result(f"获取用户作品时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)

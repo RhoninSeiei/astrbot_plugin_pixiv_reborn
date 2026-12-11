@@ -11,6 +11,7 @@ from astrbot.api.all import command, regex
 from .utils.database import initialize_database
 from .utils.subscription import SubscriptionService
 from .utils.pixiv_utils import init_pixiv_utils
+from .utils.proxy_observation import REQUEST_FAILED
 from .utils.help import init_help_manager, get_help_message
 from .utils.llm_tool import (
     bind_tools_to_plugin_module,
@@ -73,7 +74,7 @@ class PixivSearchPlugin(Star):
             self.client_wrapper, self.pixiv_config, context
         )
         self.misc_handler = MiscHandler(self.client_wrapper, self.pixiv_config)
-        self.fanbox_handler = FanboxHandler(self.pixiv_config)
+        self.fanbox_handler = FanboxHandler(self.pixiv_config, context=context)
 
         self._refresh_task: asyncio.Task = None
         self._http_session = None
@@ -86,7 +87,7 @@ class PixivSearchPlugin(Star):
         self.temp_dir.mkdir(parents=True, exist_ok=True)
 
         # 初始化 PixivUtils 模块
-        init_pixiv_utils(self.client, self.pixiv_config, self.temp_dir)
+        init_pixiv_utils(self.client, self.pixiv_config, self.temp_dir, context=context)
         set_filter_config_source(self.pixiv_config)
 
         # 初始化帮助消息管理器
@@ -141,7 +142,7 @@ class PixivSearchPlugin(Star):
             "name": "astrbot_plugin_pixiv_reborn",
             "author": "RhoninSeiei",
             "description": "Pixiv 图片搜索",
-            "version": "1.7.4",
+            "version": "1.7.5",
             "homepage": "https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn",
         }
 
@@ -639,6 +640,5 @@ class PixivSearchPlugin(Star):
             return result
 
         except Exception as e:
-            error_msg = f"LLM搜索时发生错误: {str(e)}"
-            logger.error(error_msg)
-            return error_msg
+            logger.error(f"LLM搜索时发生错误: {e}")
+            return REQUEST_FAILED

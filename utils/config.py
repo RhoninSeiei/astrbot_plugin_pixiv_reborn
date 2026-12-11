@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from .tag import normalize_excluded_tags
 from .access_policy import is_bot_admin
+from .proxy_observation import REQUEST_FAILED
 
 
 async def clean_temp_dir(temp_dir: Path, max_files: int = 20) -> None:
@@ -187,12 +188,7 @@ class PixivConfig:
 
     def get_auth_error_message(self) -> str:
         """获取认证错误消息"""
-        return (
-            "Pixiv API 认证失败，请检查配置中的凭据信息。\n"
-            "先带脑子配置代理->[Astrbot代理配置教程](https://astrbot.app/config/astrbot-config.html#http-proxy);\n"
-            "再填入refresh_token->**Pixiv Refresh Token**: 必填，用于 API 认证。获取方法请参考 "
-            "[pixivpy3 文档](https://pypi.org/project/pixivpy3/) 或[这里](https://gist.github.com/karakoo/5e7e0b1f3cc74cbcb7fce1c778d3709e)。"
-        )
+        return REQUEST_FAILED
 
     def get_config_info(self) -> str:
         """获取配置信息字符串"""
@@ -219,7 +215,7 @@ class PixivConfig:
             f"pixiv_api_retry_base_delay={self.pixiv_api_retry_base_delay}, "
             f"subscription_enabled={self.subscription_enabled}, "
             f"subscription_force_forward={self.subscription_force_forward}, "
-            f"proxy='{effective_proxy or '未使用'}', "
+            f"proxy={'已设置' if effective_proxy else '未设置'}, "
             f"random_search_quiet_hours_enabled={self.random_search_quiet_hours_enabled}, "
             f"random_search_quiet_hours='{self.random_search_quiet_start}-{self.random_search_quiet_end}', "
             f"random_search_empty_retry_enabled={self.random_search_empty_retry_enabled}, "
@@ -561,6 +557,8 @@ class PixivConfigManager:
 
         # 1参数：显示某项及可选项
         key = args[0]
+        if key == "proxy":
+            return REQUEST_FAILED
         if len(args) == 1:
             return self.get_param_info(key)
 

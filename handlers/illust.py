@@ -13,6 +13,7 @@ from ..utils.tag import (
 from ..utils.pixiv_utils import send_pixiv_image, send_forward_message
 
 from ..utils.help import get_help_message
+from ..utils.proxy_observation import REQUEST_FAILED
 
 
 class IllustHandler:
@@ -109,7 +110,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：搜索插画时发生错误 - {e}")
-            yield event.plain_result(f"搜索插画时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_illust_new(
         self,
@@ -199,7 +200,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取新插画作品时发生错误 - {e}")
-            yield event.plain_result(f"获取新插画作品时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_recommended(self, event: AstrMessageEvent, args: str = ""):
         """获取 Pixiv 推荐作品"""
@@ -253,7 +254,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取推荐作品时发生错误 - {e}")
-            yield event.plain_result(f"获取推荐作品时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_and(self, event: AstrMessageEvent, tags: str = ""):
         """处理 /pixiv_and 命令，进行 AND 逻辑深度搜索"""
@@ -266,8 +267,7 @@ class IllustHandler:
             )
             yield event.plain_result(
                 "请输入要进行 AND 搜索的标签 (用逗号分隔)。使用 `/pixiv_help` 查看帮助。\n"
-                "支持排除标签功能，使用 -<标签> 来排除特定标签。\n\n"
-                "**配置说明**:\n1. 先配置代理->[Astrbot代理配置教程](https://astrbot.app/config/astrbot-config.html#http-proxy);\n2. 再填入 `refresh_token`->**Pixiv Refresh Token**: 必填，用于 API 认证。获取方法请参考 [pixivpy3 文档](https://pypi.org/project/pixivpy3/) 或[这里](https://gist.github.com/karakoo/5e7e0b1f3cc74cbcb7fce1c778d3709e)。"
+                "支持排除标签功能，使用 -<标签> 来排除特定标签。"
             )
             return
 
@@ -354,9 +354,7 @@ class IllustHandler:
                         logger.error(
                             f"Pixiv API 返回错误 (页码 {current_page_num}): {json_result.error}"
                         )
-                        yield event.plain_result(
-                            f"搜索 '{first_tag}' 的第 {current_page_num} 页时 API 返回错误: {json_result.error.get('message', '未知错误')}"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                         break
 
                     # 处理有效结果
@@ -442,7 +440,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：AND 深度搜索时发生未预料的错误 - {e}")
-            yield event.plain_result(f"AND 深度搜索时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
             import traceback
 
             logger.error(traceback.format_exc())
@@ -517,7 +515,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取作品详情时发生错误 - {e}")
-            yield event.plain_result(f"获取作品详情时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
             import traceback
 
             logger.error(traceback.format_exc())
@@ -657,7 +655,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取排行榜时发生错误 - {e}")
-            yield event.plain_result(f"获取排行榜时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_related(self, event: AstrMessageEvent, illust_id: str = ""):
         """获取与指定作品相关的其他作品"""
@@ -721,7 +719,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取相关作品时发生错误 - {e}")
-            yield event.plain_result(f"获取相关作品时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_deepsearch(self, event: AstrMessageEvent, tags: str):
         """
@@ -741,10 +739,7 @@ class IllustHandler:
 
         # 验证是否已认证
         if not await self.client_wrapper.authenticate():
-            yield event.plain_result(
-                "Pixiv API 认证失败，请检查配置中的凭据信息。\n"
-                + self.pixiv_config.get_auth_error_message()
-            )
+            yield event.plain_result(self.pixiv_config.get_auth_error_message())
             return
 
         # 使用统一的标签处理函数
@@ -877,7 +872,7 @@ class IllustHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：深度搜索时发生错误 - {e}")
-            yield event.plain_result(f"深度搜索时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
             import traceback
 
             logger.error(traceback.format_exc())
@@ -955,14 +950,10 @@ class IllustHandler:
                             f"Pixiv 插件：调试信息 - 原始响应内容: {debug_response.text[:500]}"
                         )
 
-                        yield event.plain_result(
-                            f"获取作品评论时发生错误: API返回空响应，可能是该作品没有评论或API限制\n调试信息: 状态码 {debug_response.status_code}"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                     except Exception as debug_e:
                         logger.error(f"Pixiv 插件：调试请求失败 - {debug_e}")
-                        yield event.plain_result(
-                            "获取作品评论时发生错误: API返回空响应，可能是该作品没有评论或API限制"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                     return
                     yield event.plain_result(
                         "获取作品评论时发生错误: API返回空响应，可能是该作品没有评论或API限制"
@@ -1068,7 +1059,7 @@ class IllustHandler:
             import traceback
 
             logger.error(traceback.format_exc())
-            yield event.plain_result(f"获取作品评论时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_showcase_article(
         self, event: AstrMessageEvent, showcase_id: str = ""
@@ -1267,7 +1258,7 @@ class IllustHandler:
             import traceback
 
             logger.error(traceback.format_exc())
-            yield event.plain_result(f"获取特辑详情时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_hot(
         self,
@@ -1464,4 +1455,4 @@ class IllustHandler:
             import traceback
 
             logger.error(traceback.format_exc())
-            yield event.plain_result(f"热度搜索时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)

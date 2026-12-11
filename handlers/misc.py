@@ -1,6 +1,7 @@
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
 from ..utils.help import get_help_message
+from ..utils.proxy_observation import REQUEST_FAILED
 from ..utils.access_policy import is_bot_admin
 
 
@@ -56,7 +57,7 @@ class MiscHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取趋势标签时发生错误 - {e}")
-            yield event.plain_result(f"获取趋势标签时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_ai_show_settings(self, event: AstrMessageEvent, setting: str = ""):
         """设置是否展示AI生成作品"""
@@ -98,9 +99,7 @@ class MiscHandler:
             )
 
             if result and hasattr(result, "error") and result.error:
-                yield event.plain_result(
-                    f"设置AI作品显示失败: {result.error.get('message', '未知错误')}"
-                )
+                yield event.plain_result(REQUEST_FAILED)
                 return
 
             # 同时更新本地配置
@@ -123,4 +122,4 @@ class MiscHandler:
             import traceback
 
             logger.error(traceback.format_exc())
-            yield event.plain_result(f"设置AI作品显示时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)

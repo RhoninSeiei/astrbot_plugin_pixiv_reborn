@@ -32,6 +32,7 @@ from .random_empty_retry import (
 from .group_send_lock import get_group_send_lock
 from .delivery_guard import delivery_status, guarded_send
 from .access_policy import resolve_content_mode
+from .proxy_observation import REQUEST_FAILED
 
 
 async def _call_pixiv_api(pixiv_client_wrapper, func, *args, **kwargs):
@@ -168,7 +169,7 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
                     self.pixiv_config, "get_auth_error_message"
                 ):
                     return self.pixiv_config.get_auth_error_message()
-                return "Pixiv API 认证失败，请检查配置中的凭据信息。"
+                return REQUEST_FAILED
 
             candidates = self._build_search_candidates(query, tags, source_text)
             if not candidates:
@@ -178,7 +179,7 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
 
         except Exception as e:
             logger.error(f"Pixiv插画搜索失败: {e}", exc_info=True)
-            return f"搜索失败: {str(e)}"
+            return REQUEST_FAILED
 
     def _normalize_count(self, value) -> int:
         try:
@@ -749,14 +750,14 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
                     self.pixiv_config, "get_auth_error_message"
                 ):
                     return self.pixiv_config.get_auth_error_message()
-                return "Pixiv API 认证失败，请检查配置中的凭据信息。"
+                return REQUEST_FAILED
 
             tags = query.strip()
             return await self._search_novel(tags, query, context, kwargs.get("filters", "safe"))
 
         except Exception as e:
             logger.error(f"Pixiv小说搜索失败: {e}")
-            return f"搜索失败: {str(e)}"
+            return REQUEST_FAILED
 
     def _filter_novel_policy(self, items, filters="safe"):
         mode = resolve_content_mode(
@@ -793,7 +794,7 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
                 else:
                     return f"未找到ID为 {query} 的小说。"
             except Exception as e:
-                return f"获取小说详情失败: {str(e)}"
+                return REQUEST_FAILED
 
         # 标签搜索
         try:
@@ -818,7 +819,7 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
             else:
                 return f"未找到关于 '{query}' 的小说。"
         except Exception as e:
-            return f"API调用错误: {str(e)}"
+            return REQUEST_FAILED
 
     async def _send_novel_result(self, event, items, query, tags):
         import asyncio
@@ -849,7 +850,7 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
             except FileNotFoundError:
                 return "无法生成PDF：字体文件丢失。"
             except Exception as e:
-                return f"生成PDF失败: {str(e)}"
+                return REQUEST_FAILED
 
             # 加密
             password = hashlib.md5(novel_id.encode()).hexdigest()
@@ -907,7 +908,7 @@ class PixivNovelSearchTool(FunctionTool[AstrAgentContext]):
 
         except Exception as e:
             logger.error(f"处理小说失败: {e}")
-            return f"处理小说失败: {str(e)}"
+            return REQUEST_FAILED
 
     def _create_pdf_from_text(self, title: str, text: str) -> bytes:
         font_path = Path(__file__).parent.parent / "data" / "SmileySans-Oblique.ttf"

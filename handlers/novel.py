@@ -3,6 +3,7 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from ..utils.pixiv_utils import send_pixiv_image, send_forward_message
 from ..utils.help import get_help_message
+from ..utils.proxy_observation import REQUEST_FAILED
 from ..utils.tag import (
     build_detail_message,
     FilterConfig,
@@ -104,7 +105,7 @@ class NovelHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：搜索小说时发生错误 - {e}")
-            yield event.plain_result(f"搜索小说时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_novel_recommended(self, event: AstrMessageEvent):
         """获取 Pixiv 推荐小说"""
@@ -159,7 +160,7 @@ class NovelHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取推荐小说时发生错误 - {e}")
-            yield event.plain_result(f"获取推荐小说时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_novel_new(self, event: AstrMessageEvent, max_novel_id: str = ""):
         """获取大家的新小说"""
@@ -234,7 +235,7 @@ class NovelHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取新小说时发生错误 - {e}")
-            yield event.plain_result(f"获取新小说时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_novel_series(self, event: AstrMessageEvent, series_id: str = ""):
         """获取小说系列详情"""
@@ -292,7 +293,7 @@ class NovelHandler:
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取小说系列详情时发生错误 - {e}")
-            yield event.plain_result(f"获取小说系列详情时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_novel_comments(
         self, event: AstrMessageEvent, novel_id: str = "", offset: str = ""
@@ -369,14 +370,10 @@ class NovelHandler:
                             f"Pixiv 插件：调试信息 - 小说评论原始响应内容: {debug_response.text[:500]}"
                         )
 
-                        yield event.plain_result(
-                            f"获取小说评论时发生错误: API返回空响应，可能是该小说没有评论或API限制\n调试信息: 状态码 {debug_response.status_code}"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                     except Exception as debug_e:
                         logger.error(f"Pixiv 插件：小说评论调试请求失败 - {debug_e}")
-                        yield event.plain_result(
-                            "获取小说评论时发生错误: API返回空响应，可能是该小说没有评论或API限制"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                     return
                     yield event.plain_result(
                         "获取小说评论时发生错误: API返回空响应，可能是该小说没有评论或API限制"
@@ -482,7 +479,7 @@ class NovelHandler:
             import traceback
 
             logger.error(traceback.format_exc())
-            yield event.plain_result(f"获取小说评论时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     async def pixiv_novel_download(self, event: AstrMessageEvent, novel_id: str = ""):
         """根据ID下载Pixiv小说为pdf文件"""
@@ -593,9 +590,7 @@ class NovelHandler:
                         logger.error(
                             f"Pixiv 插件：调用 aiocqhttp API (Base64) 发送文件失败: {api_e}"
                         )
-                        yield event.plain_result(
-                            f"通过高速接口发送文件失败: {api_e}。请联系管理员检查后端配置。"
-                        )
+                        yield event.plain_result(REQUEST_FAILED)
                         return
 
             logger.info(
@@ -612,7 +607,7 @@ class NovelHandler:
             )
         except Exception as e:
             logger.error(f"Pixiv 插件：下载或转换小说为PDF时发生错误 - {e}")
-            yield event.plain_result(f"处理小说时发生错误: {str(e)}")
+            yield event.plain_result(REQUEST_FAILED)
 
     def create_pdf_from_text(self, title: str, text: str) -> bytes:
         """使用 fpdf2 将文本转换为 PDF 字节流"""
