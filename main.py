@@ -12,6 +12,7 @@ from .utils.database import initialize_database
 from .utils.subscription import SubscriptionService
 from .utils.pixiv_utils import init_pixiv_utils
 from .utils.proxy_observation import REQUEST_FAILED
+from .utils.requests_observation import observe_requests_session
 from .utils.help import init_help_manager, get_help_message
 from .utils.llm_tool import (
     bind_tools_to_plugin_module,
@@ -62,6 +63,7 @@ class PixivSearchPlugin(Star):
         # 2. 初始化核心客户端 (Facade 持有核心组件)
         self.client_wrapper = PixivClientWrapper(self.pixiv_config)
         self.client = self.client_wrapper.client_api
+        observe_requests_session(getattr(self.client, "requests", None), context=context)
 
         # 3. 初始化各个子系统 (Handlers)，把工具给它们
         self.illust_handler = IllustHandler(self.client_wrapper, self.pixiv_config)
