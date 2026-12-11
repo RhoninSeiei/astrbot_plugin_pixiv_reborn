@@ -18,18 +18,23 @@ async def observed_get(session, url, *, context=None, proxy=None, **kwargs):
     if proxy:
         with suppress(Exception):
             reporter = _active_reporter(context)
-            if reporter is not None and callable(getattr(reporter, "report_proxy_failure", None)):
+            if callable(getattr(reporter, "report_proxy_failure", None)):
                 attempt = reporter.begin_proxy_attempt(component="plugin", target="pixiv")
 
     async with AsyncExitStack() as stack:
         try:
-            response = await stack.enter_async_context(session.get(url, proxy=proxy, **kwargs))
+            response = await stack.enter_async_context(
+                session.get(url, proxy=proxy, **kwargs)
+            )
         except Exception as error:
             if attempt is not None:
                 with suppress(Exception):
                     from aiohttp import ClientProxyConnectionError
 
-                    if isinstance(error, ClientProxyConnectionError) and _active_reporter(context) is reporter:
+                    if (
+                        isinstance(error, ClientProxyConnectionError)
+                        and _active_reporter(context) is reporter
+                    ):
                         attempt.observe_aiohttp_error(error)
                         reporter.report_proxy_failure(attempt)
             raise

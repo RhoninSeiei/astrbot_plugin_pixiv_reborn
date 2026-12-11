@@ -1,8 +1,9 @@
 import asyncio
+import sys
 import unittest
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import aiohttp
 
@@ -30,6 +31,7 @@ class FixtureSession:
 
 class ProxyObservationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.dict(sys.modules, aiohttp=aiohttp))
         self.attempt = Mock()
         self.reporter = SimpleNamespace(
             begin_proxy_attempt=Mock(return_value=self.attempt),

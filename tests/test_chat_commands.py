@@ -498,7 +498,8 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
 
         self.plugin.client_wrapper.call_pixiv_api = fail
         result = await self.route("搜图 初音 5张")
-        self.assertIn("API unavailable", result[0])
+        self.assertEqual(result[0], "请求未完成，请稍后再试。")
+        self.assertNotIn("API unavailable", result[0])
         self.assertEqual(self.plugin.pixiv_config.return_count, 2)
         self.assertEqual(self.plugin.pixiv_config.config["return_count"], 2)
 
