@@ -31,6 +31,7 @@ from .random_empty_retry import (
 )
 from .group_send_lock import get_group_send_lock
 from .delivery_guard import delivery_status, guarded_send
+from .image_receipts import send_event_image
 from .access_policy import resolve_content_mode
 from .proxy_observation import REQUEST_FAILED
 
@@ -511,7 +512,7 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
                     outcome = await guarded_send(
                         str(getattr(event, "unified_msg_origin", "") or ""),
                         [int(illust.id)],
-                        lambda: event.send(result),
+                        lambda: send_event_image(event, result, illust.id),
                     )
                     if outcome.status == "blocked" and outcome.error is not None:
                         return (

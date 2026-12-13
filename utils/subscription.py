@@ -12,6 +12,7 @@ from ..utils.pixiv_utils import (
 from .database import get_all_subscriptions, update_last_notified_id
 from .tag import build_detail_message
 from .delivery_guard import UNRESOLVED, delivery_status, guarded_send
+from .image_receipts import send_proactive_image
 from .proactive_delivery import QQ_OFFICIAL, proactive_platform_name
 
 
@@ -240,7 +241,7 @@ class SubscriptionService:
                             outgoing = message_content
                         outcome = await guarded_send(
                             session_id_str, [illust.id],
-                            lambda: self.context.send_message(session_id_str, outgoing),
+                            lambda: send_proactive_image(self.context, session_id_str, outgoing, illust.id),
                             reject_sent=True,
                         )
                         if outcome.status != "sent":

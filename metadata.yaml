@@ -1,6 +1,6 @@
 id: astrbot_plugin_pixiv_reborn
 name: astrbot_plugin_pixiv_reborn
 author: RhoninSeiei
-version: 1.7.5
-description: 通过标签在 Pixiv 上搜索插画。用法 /pixiv tag1,tag2,... 可在配置中设置认证信息、返回数量和 R18 过滤模式。
+version: 1.8.0
+description: Pixiv 搜图、画师订阅和随机推送。使用 /pixiv 查看中文命令，支持群内引用单作品图片查询作者。
 repo: https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn

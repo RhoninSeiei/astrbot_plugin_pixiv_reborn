@@ -154,12 +154,42 @@ class QuoteCommandsTest(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    async def test_recovery_refetches_and_ignores_untrusted_reply_chain(self):
+    async def test_bare_image_uses_exact_receipt_after_verification(self):
+        response = payload()
+        response["message"] = response["message"][:1]
+        event = Event(response)
+        receipts = importlib.import_module(f"{PACKAGE}.utils.image_receipts")
+        with patch.object(receipts, "_path", return_value=Path(self.temp.name) / "quotes.db"):
+            receipts.remember(event.unified_msg_origin, 77, 123, 1, "999")
+            self.wrapper.call_pixiv_api.return_value = types.SimpleNamespace(illust=illust())
+            self.assertEqual((await self.handler.resolve(event)).user.id, 8)
+            self.wrapper.call_pixiv_api.assert_awaited_once_with(self.api.illust_detail, 123)
+            event.unified_msg_origin = "other:GroupMessage:100"
+            with self.assertRaises(self.quote.QuoteError):
+                await self.handler.resolve(event)
+            event.unified_msg_origin = "qq:GroupMessage:100"
+            response["message"].append({"type": "image", "data": {"file": "unverified"}})
+            with self.assertRaises(self.quote.QuoteError):
+                await self.handler.resolve(event)
+            response["message"].pop()
+            response["time"] = 1
+            with self.assertRaises(self.quote.QuoteError):
+                await self.handler.resolve(event)
+            response.pop("time")
+            receipts.remember(event.unified_msg_origin, 77, 456, 1, "999")
+            with self.assertRaises(self.quote.QuoteError):
+                await self.handler.resolve(event)
+        self.wrapper.call_pixiv_api.assert_awaited_once()
+
+    async def test_verified_reply_ignores_reply_sender_hint(self):
         event = Event()
         self.assertEqual(await self.quote.recover_quoted_illust_id(event), 123)
-        event.bot.call_action.assert_awaited_once_with(action="get_msg", message_id=77)
+        event.bot.call_action.assert_awaited_once_with(action="get_msg", message_id=77, self_id=999)
         event.messages[0].sender_id = "888"
         self.assertEqual(await self.quote.recover_quoted_illust_id(event), 123)
+        event.message_obj = types.SimpleNamespace(quote_origin_rejected=True)
+        with self.assertRaises(self.quote.QuoteError):
+            await self.quote.recover_quoted_illust_id(event)
 
     async def test_only_exact_generated_identifier_lines_with_image_are_accepted(self):
         for text in ("作品ID: 123", "标题: a\n链接: https://www.pixiv.net/artworks/123",

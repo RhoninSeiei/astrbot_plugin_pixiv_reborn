@@ -111,6 +111,125 @@ async def probe_subscription_cursor(cls, label):
                 report["checks"][label + "_" + case + "_subscription_cursor_unchanged"] = True
 
 
+async def probe_image_receipts():
+    from astrbot.api.message_components import Reply
+    from astrbot.core.utils.metrics import Metric
+
+    images = importlib.import_module(package.__name__ + ".utils.image_receipts")
+    guard = importlib.import_module(package.__name__ + ".utils.delivery_guard")
+    quote = importlib.import_module(package.__name__ + ".handlers.quote")
+    context = object.__new__(Context)
+    adapter = object.__new__(AiocqhttpAdapter)
+    adapter.meta = lambda: types.SimpleNamespace(id="syntheticnapcat", name="aiocqhttp")
+    context.platform_manager = types.SimpleNamespace(platform_insts=[adapter])
+    context.get_config = lambda **kwargs: {}
+    adapter.bot = bot = types.SimpleNamespace(
+        send_group_msg=AsyncMock(side_effect=[{"message_id": i} for i in (-31, 32, 33, 34)]),
+        call_action=AsyncMock(return_value={"message_id": 40}),
+    )
+    obj = types.SimpleNamespace(
+        type=MessageType.GROUP_MESSAGE, self_id="999", group_id="123456",
+        sender=types.SimpleNamespace(user_id="1", nickname="test"), message=[], raw_message=None,
+    )
+    event = AiocqhttpMessageEvent("", obj, adapter.meta(), "123456", bot)
+    session = event.unified_msg_origin
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+        ledger = guard.DeliveryLedger(Path(directory) / "ledger.db")
+        stack.enter_context(patch.object(guard, "get_delivery_ledger", return_value=ledger))
+        stack.enter_context(patch.object(images, "_path", return_value=Path(directory) / "quotes.db"))
+        stack.enter_context(patch.object(Metric, "upload", AsyncMock()))
+        chain = MessageChain([Image.fromBytes(png), Image.fromBytes(png)])
+        assert await images.send_proactive_image(context, session, chain, 601) is True
+        assert images.lookup(session, -31, 2, "999", None) == 601
+        assert images.lookup(session, -31, 1, "999", None) is None
+        assert context.platform_manager.platform_insts == [adapter] and adapter.bot is bot
+        chain = event.chain_result([Image.fromBytes(png)])
+        assert [r async for r in images.command_image(event, chain, 602)] == []
+        assert event._has_send_oper and event.bot is bot
+        assert images.lookup(session, 32, 1, "999", None) == 602
+        assert images.lookup(session, 32, 1, "998", None) is None
+        await images.send_event_image(event, event.chain_result([Image.fromBytes(png)]), 603)
+        assert images.lookup(session, 33, 1, "999", None) == 603
+        with patch.object(images, "remember", side_effect=OSError):
+            await images.send_event_image(event, event.chain_result([Image.fromBytes(png)]), 604)
+        assert bot.send_group_msg.await_count == 4
+        assert images.lookup(session, 34, 1, "999", None) is None
+        forward = MessageChain([Nodes(nodes=[Node(name="test", content=[Image.fromBytes(png)])])])
+        assert await images.send_proactive_image(context, session, forward, 605) is True
+        assert bot.call_action.await_count == 1
+        assert images.lookup(session, 40, 1, "999", None) is None
+        obj.message = [Reply(id="32")]
+        bot.call_action.return_value = {
+            "message_id": 32, "message_type": "group", "group_id": 123456,
+            "sender": {"user_id": 999}, "message": [{"type": "image", "data": {"file": "fixture"}}],
+        }
+        assert await quote.recover_quoted_illust_id(event) == 602
+        await probe_quote_actions(event, bot, directory)
+    report["checks"]["napcat_pure_command_tool_proactive_and_quote"] = True
+    report["checks"]["napcat_receipt_error_no_replay_and_forward_isolation"] = True
+
+
+async def probe_quote_actions(event, bot, directory):
+    import peewee
+
+    database = importlib.import_module(package.__name__ + ".utils.database")
+    quotes = importlib.import_module(package.__name__ + ".handlers.quote")
+    subscribe = importlib.import_module(package.__name__ + ".handlers.subscribe")
+    config = importlib.import_module(package.__name__ + ".utils.config")
+    instance = object.__new__(plugin.PixivSearchPlugin)
+    instance.pixiv_config = config.PixivConfig({
+        "single_response_mode": False, "subscription_enabled": True,
+        "forward_threshold": False, "show_filter_result": False,
+    })
+    author = types.SimpleNamespace(id=901, name="fixture-author")
+    api = types.SimpleNamespace(illust_detail=object(), user_detail=object(), user_illusts=object())
+
+    def work(number):
+        return types.SimpleNamespace(id=number, user=author, title="fixture", tags=[],
+                                     x_restrict=0, illust_ai_type=0, total_bookmarks=10000,
+                                     total_view=10000, total_likes=10000)
+
+    async def fetch(method, number, **kwargs):
+        if method is api.illust_detail:
+            assert number == 602
+            return types.SimpleNamespace(illust=work(number))
+        assert number == author.id
+        if method is api.user_detail:
+            return types.SimpleNamespace(user=author)
+        assert method is api.user_illusts
+        return types.SimpleNamespace(illusts=[work(607), work(606), work(602)])
+
+    async def prepare(*args, **kwargs):
+        yield event.chain_result([Image.fromBytes(png)])
+
+    client = types.SimpleNamespace(client_api=api, authenticate=AsyncMock(return_value=True),
+                                   call_pixiv_api=fetch)
+    instance.client_wrapper = client
+    instance.subscribe_handler = subscribe.SubscribeHandler(client, instance.pixiv_config)
+    db = peewee.SqliteDatabase(str(Path(directory) / "business.db"))
+    models = [database.Subscription, database.SentIllust]
+    with db.bind_ctx(models), db.connection_context(), ExitStack() as stack:
+        db.create_tables(models)
+        stack.enter_context(patch.object(quotes, "send_pixiv_image", prepare))
+        stack.enter_context(patch.object(quotes, "build_detail_message", return_value=""))
+        event.role = "admin"
+        bot.send_group_msg.reset_mock()
+        bot.send_group_msg.side_effect = [{"message_id": i} for i in (101, 102, 103, 104)]
+        for phrase in ("查询作者", "订阅画师", "再来2张"):
+            event.message_str = phrase
+            async for _ in instance.pixiv_quote_phrase(event):
+                pass
+        sent = [call.kwargs["message"] for call in bot.send_group_msg.await_args_list]
+        assert len(sent) == 4, sent
+        assert "fixture-author" in str(sent[0]) and "作品ID" not in str(sent[0])
+        assert "成功订阅" in str(sent[1])
+        assert database.Subscription.select().count() == 1
+        assert database.Subscription.get().target_id == "901"
+        assert [msg[0]["type"] for msg in sent[2:]] == ["image", "image"]
+        assert {row.illust_id for row in database.SentIllust.select()} == {606, 607}
+        report["checks"]["napcat_pure_quote_author_subscribe_more"] = True
+
+
 async def probe_napcat_subscription_recovery():
     import peewee
 
@@ -353,6 +472,7 @@ async def main():
     assert bot.send_group_msg.await_args_list[0].kwargs["message"][0]["type"] == "text"
     assert bot.send_group_msg.await_args_list[1].kwargs["message"][0]["type"] == "image"
     report["checks"]["napcat_plain_image"] = 2
+    await probe_image_receipts()
     await probe_qq(QQOfficialPlatformAdapter, "qqofficial")
     await probe_qq(QQOfficialWebhookPlatformAdapter, "qqwebhook")
     await probe_subscription_cursor(QQOfficialPlatformAdapter, "qqofficial")

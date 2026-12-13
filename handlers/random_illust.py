@@ -40,7 +40,7 @@ class RandomIllustHandler:
             yield event.plain_result(
                 "请输入要添加的随机搜索标签。\n"
                 "支持多标签和多个负面标签，例如：\n"
-                "/pixiv_random_add 露露卡,光之美少女,-ntr,-futa"
+                "/pixiv 添加标签 星空,白云"
             )
             return
 
@@ -61,7 +61,7 @@ class RandomIllustHandler:
         """删除随机搜索标签"""
         if not index.isdigit():
             yield event.plain_result(
-                "请输入要删除的标签序号 (数字)。可通过 /pixiv_random_list 查看。"
+                "请输入要删除的标签序号，可通过 /pixiv 标签列表 查看。"
             )
             return
 

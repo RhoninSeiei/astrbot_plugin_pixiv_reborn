@@ -687,9 +687,15 @@ async def process_and_send_illusts(
             async for result in send_pixiv_image_func(
                 client, event, illust, detail_message, show_details=config.show_details
             ):
-                yield _wrap_result(
-                    result, ([illust_id] if illust_id is not None else [])
-                )
+                if not include_related_ids and not is_novel:
+                    from .image_receipts import command_image
+
+                    async for response in command_image(event, result, illust_id):
+                        yield response
+                else:
+                    yield _wrap_result(
+                        result, ([illust_id] if illust_id is not None else [])
+                    )
 
 
 def parse_tags_with_exclusion(tags_str):
@@ -902,4 +908,7 @@ async def process_and_send_illusts_sorted(
             async for result in send_pixiv_image_func(
                 client, event, illust, detail_message, show_details=config.show_details
             ):
-                yield result
+                from .image_receipts import command_image
+
+                async for response in command_image(event, result, None if is_novel else illust.id):
+                    yield response

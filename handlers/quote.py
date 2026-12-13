@@ -10,6 +10,7 @@ from astrbot.api.message_components import Reply
 
 from ..utils.delivery_guard import delivery_status, guarded_send
 from ..utils.group_send_lock import get_group_send_lock
+from ..utils.image_receipts import lookup, send_event_image
 from ..utils.pixiv_utils import (
     cleanup_pixiv_temp_files,
     send_forward_message,
@@ -31,7 +32,7 @@ class QuoteError(ValueError):
 SELECT_ONE = (
     "引用中包含多个作品或转发、嵌套引用，无法确定目标。"
     "请引用机器人发送的单个作品图片；合并转发请先打开并定位原始单作品消息，"
-    "或用 /pixiv_specific <作品ID> 获取单作品后再引用。"
+    "或用 /pixiv 作品 <作品编号> 获取单作品后再引用。"
 )
 
 
@@ -91,7 +92,7 @@ async def recover_quoted_illust_id(event):
     if event.get_platform_name() != "aiocqhttp" or not event.get_group_id():
         raise QuoteError("引用图片操作目前仅支持能通过 get_msg 验证原消息的 OneBot 群聊。")
     replies = [segment for segment in event.get_messages() if isinstance(segment, Reply)]
-    if len(replies) != 1:
+    if len(replies) != 1 or getattr(getattr(event, "message_obj", None), "quote_origin_rejected", False):
         raise QuoteError("请引用本机器人发送的一条单作品图片消息后使用此命令。")
     reply_id = _integer(replies[0].id, signed=True)
     group_id = _integer(event.get_group_id())
@@ -101,7 +102,7 @@ async def recover_quoted_illust_id(event):
     try:
         # Same public adapter API used by AstrBot's own reply conversion.
         result = await asyncio.wait_for(
-            event.bot.call_action(action="get_msg", message_id=reply_id), timeout=15
+            event.bot.call_action(action="get_msg", message_id=reply_id, self_id=self_id), timeout=15
         )
     except Exception:
         logger.warning("Pixiv 引用原消息读取失败。")
@@ -117,7 +118,26 @@ async def recover_quoted_illust_id(event):
         or _integer(sender.get("user_id")) != self_id
     ):
         raise QuoteError("引用原消息必须由当前机器人发送，且属于当前群聊并与引用ID一致。")
-    return _parse_message(result.get("message"))
+    message = result.get("message")
+    if isinstance(message, list) and message and all(
+        isinstance(part, dict) and part.get("type") == "image"
+        and isinstance(part.get("data"), dict)
+        and any(isinstance(part["data"].get(k), str) and part["data"][k].strip()
+                for k in ("file", "url"))
+        for part in message
+    ):
+        try:
+            work = await asyncio.to_thread(
+                lookup, str(event.unified_msg_origin), reply_id, len(message),
+                str(self_id), result.get("time"),
+            )
+        except Exception:
+            logger.warning("Pixiv 纯图引用记录读取失败。")
+            work = None
+        if not work:
+            raise QuoteError("无法核实这张图的来源，请引用机器人近期发送的单作品图片。")
+        return work
+    return _parse_message(message)
 
 
 def _contains_image(content, depth=0):
@@ -276,7 +296,11 @@ class QuoteHandler:
                         if not _contains_image(message) or _contains_failure(message):
                             yield event.plain_result("图片准备失败，本条消息未发送，请稍后重试。")
                             continue
-                        outcome = await guarded_send(session, ids, lambda: event.send(message), reject_sent=True)
+                        outcome = await guarded_send(
+                            session, ids,
+                            lambda: send_event_image(event, message, ids[0] if len(ids) == 1 else None),
+                            reject_sent=True,
+                        )
                         if outcome.status == "sent":
                             for item_id in ids:
                                 await asyncio.to_thread(add_sent_illust, item_id, str(event.get_group_id()))

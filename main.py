@@ -142,7 +142,7 @@ class PixivSearchPlugin(Star):
             "name": "astrbot_plugin_pixiv_reborn",
             "author": "RhoninSeiei",
             "description": "Pixiv 图片搜索",
-            "version": "1.7.5",
+            "version": "1.8.0",
             "homepage": "https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn",
         }
 
@@ -175,6 +175,15 @@ class PixivSearchPlugin(Star):
             return
 
         methods = {
+            "specific": self.pixiv_specific,
+            "user_illusts": self.pixiv_user_illusts,
+            "related": self.pixiv_related,
+            "hot": self.pixiv_hot,
+            "ranking": self.pixiv_ranking,
+            "recommended": self.pixiv_recommended,
+            "novel": self.pixiv_novel,
+            "random_add": self.pixiv_random_add,
+            "random_del": self.pixiv_random_del,
             "subscribe_add": self.pixiv_subscribe_add,
             "subscribe_remove": self.pixiv_subscribe_remove,
             "subscribe_list": self.pixiv_subscribe_list,
@@ -194,6 +203,13 @@ class PixivSearchPlugin(Star):
         if request.count is not None:
             request_config = copy(self.pixiv_config)
             request_config.return_count = request.count
+            if (
+                request.count == 1 and not request_config.forward_threshold
+                and not request_config.show_details
+                and event.get_platform_name() == "aiocqhttp" and event.get_group_id()
+            ):
+                request_config.single_response_mode = False
+                request_config.show_filter_result = False
             handler = IllustHandler(self.client_wrapper, request_config)
         async for result in handler.pixiv_search_illust(event, request.argument):
             yield result
@@ -231,8 +247,7 @@ class PixivSearchPlugin(Star):
             work = await handler.resolve(event)
             if request.action == "quote_author":
                 yield event.plain_result(
-                    f"作品ID: {work.id}\n画师: {work.user.name}\n"
-                    f"画师ID: {work.user.id}\nhttps://www.pixiv.net/users/{work.user.id}"
+                    f"画师: {work.user.name}\nhttps://www.pixiv.net/users/{work.user.id}"
                 )
             elif request.action == "quote_subscribe":
                 async for result in self.pixiv_subscribe_add(event, str(work.user.id)):

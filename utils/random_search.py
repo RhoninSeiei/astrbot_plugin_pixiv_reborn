@@ -46,6 +46,7 @@ from .group_send_lock import get_group_send_lock, get_group_send_lock_registry
 from .random_schedule import normalize_schedule_time
 from .random_group_config import resolve_random_search_runtime_config
 from .delivery_guard import guarded_send, random_delivery_history
+from .image_receipts import send_proactive_image
 from .proactive_delivery import QQ_OFFICIAL, proactive_platform_name
 
 
@@ -306,10 +307,11 @@ class RandomSearchService:
         attempt_illust_ids = illust_ids or [None]
 
         async def transport():
-            if hasattr(message_content, "chain"):
-                return await self.context.send_message(session_id, message_content)
-            elif isinstance(message_content, MessageChain):
-                return await self.context.send_message(session_id, message_content)
+            if hasattr(message_content, "chain") or isinstance(message_content, MessageChain):
+                return await send_proactive_image(
+                    self.context, session_id, message_content,
+                    illust_ids[0] if len(illust_ids) == 1 else None,
+                )
             elif isinstance(message_content, list):
                 raise TypeError("random_search 收到 list 类型消息内容，无法发送")
             else:
@@ -512,7 +514,6 @@ class RandomSearchService:
             return RandomSearchExecutionResult(had_sendable_candidates=False)
 
         candidates = list(filtered_illusts)
-        unresolved = frozenset()
         candidate_ids = [self._get_illust_id(item) for item in candidates]
         candidate_ids = [value for value in candidate_ids if value is not None]
         if candidate_ids:
@@ -523,9 +524,10 @@ class RandomSearchService:
             except Exception as error:
                 logger.error(f"随机推送投递账本读取失败，停止本次推送: {error}")
                 return RandomSearchExecutionResult(completed=False)
+            excluded = recent_ids | unresolved
             candidates = [
                 item for item in candidates
-                if self._get_illust_id(item) not in recent_ids
+                if self._get_illust_id(item) not in excluded
             ]
         if not candidates:
             return RandomSearchExecutionResult(had_sendable_candidates=False)
@@ -549,12 +551,7 @@ class RandomSearchService:
             if sent_image_count >= target_count:
                 break
 
-            # Keep the no-substitution policy; guarded_send still owns the final CAS.
-            if self._get_illust_id(illust) in unresolved:
-                logger.debug("随机推送命中待核实作品，停止本批次，未下载或重发。")
-                stopped = True
-                break
-
+            # A new ambiguity after selection still ends this batch via guarded_send.
             delivery = await self._send_random_illust_with_retry(
                 chat_id=chat_id,
                 session_id=session_id,

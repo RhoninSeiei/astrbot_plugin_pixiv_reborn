@@ -11,6 +11,7 @@ from ..utils.tag import (
     process_and_send_illusts_sorted,
 )
 from ..utils.pixiv_utils import send_pixiv_image, send_forward_message
+from ..utils.image_receipts import command_image
 
 from ..utils.help import get_help_message
 from ..utils.proxy_observation import REQUEST_FAILED
@@ -511,7 +512,8 @@ class IllustHandler:
                 show_details=self.pixiv_config.show_details,
                 send_all_pages=True,
             ):
-                yield result
+                async for response in command_image(event, result, filtered_illusts[0].id):
+                    yield response
 
         except Exception as e:
             logger.error(f"Pixiv 插件：获取作品详情时发生错误 - {e}")

@@ -36,13 +36,13 @@ class SubscribeHandler:
         if not artist_id:
             yield event.plain_result(
                 "请输入有效的画师ID或 Pixiv 画师链接。"
-                "用法: /pixiv_subscribe_add <画师ID或链接>"
+                "用法: /pixiv 订阅 <画师ID或链接>"
             )
             return
 
         chat_id = event.get_group_id() or event.get_sender_id()
         if self._matching_artist_ids(chat_id, artist_id):
-            yield event.plain_result(f"当前会话已经订阅画师 {artist_id}。")
+            yield event.plain_result("当前会话已经订阅这位画师。")
             return
 
         session_id = event.unified_msg_origin
@@ -116,7 +116,7 @@ class SubscribeHandler:
         if not artist_id:
             yield event.plain_result(
                 "请输入有效的画师ID或 Pixiv 画师链接。"
-                "用法: /pixiv_subscribe_remove <画师ID或链接>"
+                "用法: /pixiv 取消订阅 <画师ID或链接>"
             )
             return
 

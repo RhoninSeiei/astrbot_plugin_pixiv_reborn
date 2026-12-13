@@ -92,6 +92,9 @@ class FakeEvent:
     def get_group_id(self):
         return "100"
 
+    def get_platform_name(self):
+        return "aiocqhttp"
+
     def get_sender_id(self):
         return "2"
 
@@ -183,6 +186,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
             ("查询作者", "quote_author", None),
             ("订阅画师", "quote_subscribe", None),
             ("再来几张", "quote_more", 3),
+            ("再来2张", "quote_more", 2),
             ("再来几张 1", "quote_more", 1),
             ("再来几张 10张", "quote_more", 10),
         ):
@@ -368,6 +372,15 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
             ("恢复推送", "pixiv_random_resume", ()),
             ("推送状态", "pixiv_random_status", ()),
             ("标签列表", "pixiv_random_list", ()),
+            ("添加标签 天空 白云", "pixiv_random_add", ("天空 白云",)),
+            ("删除标签 2", "pixiv_random_del", ("2",)),
+            ("作品 https://www.pixiv.net/artworks/123", "pixiv_specific", ("123",)),
+            ("画师 456", "pixiv_user_illusts", ("456",)),
+            ("相关 123", "pixiv_related", ("123",)),
+            ("热门 天空 白云", "pixiv_hot", ("天空 白云",)),
+            ("榜单", "pixiv_ranking", ("day",)),
+            ("榜单 周榜", "pixiv_ranking", ("week",)),
+            ("小说 旅行", "pixiv_novel", ("旅行",)),
         )
         for tail, method, arguments in cases:
             calls = []
@@ -414,6 +427,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
              patch.object(self.main.QuoteHandler, "more", more):
             result = await self.route("查询作者")
             self.assertIn("API author", result[0])
+            self.assertNotIn("ID", result[0])
             self.assertIn("https://www.pixiv.net/users/8", result[0])
             self.assertEqual(await self.route("再来几张"), ["more delivered through guarded pipeline"])
             self.assertEqual(await self.route("再来几张 10张"), ["more delivered through guarded pipeline"])
@@ -492,7 +506,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
             core = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(core)
             regex_filter = core.RegexFilter(self.commands.QUOTE_BARE_PATTERN)
-            for phrase in ("查询作者", "订阅画师", "再来几张", "再来几张 10张"):
+            for phrase in ("查询作者", "订阅画师", "再来几张", "再来几张 10张", "再来2张", " 再来 3张"):
                 self.assertTrue(regex_filter.filter(FakeEvent(phrase), {}))
             for phrase in ("帮我查询作者", "查询作者 foo", "/pixiv 查询作者", "再来几张风景", "hello\n查询作者"):
                 self.assertFalse(regex_filter.filter(FakeEvent(phrase), {}))
@@ -531,6 +545,18 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(handler.pixiv_config, config)
         self.assertEqual(config.__dict__, snapshot)
         self.assertEqual(config.config, stored)
+
+    async def test_explicit_single_result_respects_forced_forward(self):
+        self.plugin.pixiv_config.single_response_mode = True
+        self.plugin.pixiv_config.forward_threshold = False
+        await self.route("搜图 星空 1张")
+        self.assertFalse(self.deliveries[-1].single_response_mode)
+        self.assertFalse(self.deliveries[-1].show_details)
+        await self.route("搜图 星空 2张")
+        self.assertTrue(self.deliveries[-1].single_response_mode)
+        self.plugin.pixiv_config.forward_threshold = True
+        await self.route("搜图 星空 1张")
+        self.assertTrue(self.deliveries[-1].single_response_mode)
 
     async def test_count_uses_shallow_config_copy_and_temporary_handler(self):
         configs = []

@@ -7,18 +7,32 @@ from .pixiv_ids import parse_pixiv_user_id
 
 CHAT_HELP = """Pixiv 常用命令
 /pixiv 搜图 <标签> [1-10张]，例如 /pixiv 搜图 星空 3张
+/pixiv 搜图 星空 1张 可在群内获取可引用的单作品图
 /pixiv <标签> 也可直接搜图
+/pixiv 作品 <链接或编号> · /pixiv 画师 <主页或编号>
+/pixiv 相关 <作品编号> · /pixiv 热门 <标签> · /pixiv 榜单
+/pixiv 推荐 · /pixiv 小说 <标签>
 /pixiv 订阅 <画师ID或主页链接>
 /pixiv 取消订阅 <画师ID或主页链接>
 /pixiv 订阅列表
+/pixiv 添加标签 <标签> · /pixiv 删除标签 <序号>
 /pixiv 标签列表 · /pixiv 推送状态
 /pixiv 暂停推送 · /pixiv 恢复推送（仅随机标签）
-引用带作品链接或ID的单作品图：查询作者、订阅画师、再来几张
+引用本机器人新发的单作品图片：查询作者、订阅画师、再来几张（或再来2张）
 核实投递：/pixiv 待核实
 /pixiv 帮助 · 完整命令：/pixiv_help"""
 
 _ALIASES = {
     "搜图": "search",
+    "作品": "specific",
+    "画师": "user_illusts",
+    "相关": "related",
+    "热门": "hot",
+    "榜单": "ranking",
+    "推荐": "recommended",
+    "小说": "novel",
+    "添加标签": "random_add",
+    "删除标签": "random_del",
     "订阅": "subscribe_add",
     "取消订阅": "subscribe_remove",
     "订阅列表": "subscribe_list",
@@ -35,7 +49,7 @@ _ALIASES = {
     "允许重发": "delivery_retry",
 }
 
-QUOTE_BARE_PATTERN = r"^(?:查询作者|订阅画师|再来几张(?:\s+[0-9]{1,2}张?)?)$"
+QUOTE_BARE_PATTERN = r"^\s*(?:查询作者|订阅画师|再来几张(?:\s+[0-9]{1,2}张?)?|再来\s*[0-9]{1,2}张)\s*$"
 
 
 @dataclass(frozen=True)
@@ -60,6 +74,8 @@ def _artist_id(value: str) -> str:
 
 
 def parse_chat_command(tail: str) -> ChatCommand:
+    if number := re.fullmatch(r"再来\s*([0-9]{1,2})张", tail.strip()):
+        tail = "再来几张 " + number[1]
     parts = tail.strip().split(maxsplit=1)
     if not parts:
         return ChatCommand("help")
@@ -94,7 +110,26 @@ def parse_chat_command(tail: str) -> ChatCommand:
             raise ValueError("请输入搜索标签。用法：/pixiv 搜图 <标签> [N张]")
         return ChatCommand(action, argument, count)
 
-    if action in {"subscribe_add", "subscribe_remove"}:
+    if action in {"specific", "related"}:
+        match = re.fullmatch(
+            r"(?:(?:https?://)?(?:www\.|m\.)?pixiv\.net/(?:[a-z]{2}/)?artworks/)?"
+            r"([0-9]{1,19})/?(?:[?#]\S*)?", argument,
+        )
+        if not match or not 0 < int(match[1]) < 2**63:
+            raise ValueError(f"用法：/pixiv {alias} <作品编号或链接>")
+        return ChatCommand(action, str(int(match[1])))
+    if action == "random_del":
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", argument):
+            raise ValueError("用法：/pixiv 删除标签 <标签列表中的序号>")
+        return ChatCommand(action, argument)
+    if action in {"random_add", "hot", "novel"}:
+        if not argument:
+            raise ValueError(f"用法：/pixiv {alias} <标签>")
+        return ChatCommand(action, argument)
+    if action == "ranking":
+        modes = {"": "day", "日榜": "day", "周榜": "week", "月榜": "month"}
+        return ChatCommand(action, modes.get(argument, argument))
+    if action in {"subscribe_add", "subscribe_remove", "user_illusts"}:
         try:
             artist_id = _artist_id(argument)
         except ValueError as error:

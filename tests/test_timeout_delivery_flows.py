@@ -74,7 +74,7 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.messages, [])
                 self.assertEqual(self.ledger.status(self.session, [1, 2]), {})
 
-    async def test_random_unknown_stops_retry_fallback_and_new_service_schedule(self):
+    async def test_new_unknown_stops_batch_but_next_schedule_can_pick_other_work(self):
         module, service, config = self.random_service()
         with patch.object(delivery_guard, "get_delivery_ledger", return_value=self.ledger), \
              patch.object(module, "send_pixiv_image", self.image), \
@@ -85,16 +85,19 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.completed)
             self.assertEqual((result.sent_count, result.sent_image_count), (0, 0))
             self.assertEqual(len(self.messages), 1)
-            # New instance, same persistent database: cannot resend or substitute.
+            # A new schedule may choose a fresh candidate, never replay the old one.
             reloaded = object.__new__(module.RandomSearchService)
             reloaded.client, reloaded.context = service.client, service.context
             self.error = None
+            previous = self.ledger.status(self.session, [1])
             result = await reloaded._send_random_illusts_with_fallback(
                 "42", self.session, "ranking", "other", [FakeIllust(1), FakeIllust(2)], config
             )
-            self.assertFalse(result.completed)
-            self.assertEqual(len(self.messages), 1)
-            self.assertEqual([entry[0] for entry in self.generated], [1])
+            self.assertTrue(result.completed)
+            self.assertEqual(result.sent_count, 1)
+            self.assertEqual(len(self.messages), 2)
+            self.assertEqual([entry[0] for entry in self.generated], [1, 2])
+            self.assertEqual(self.ledger.status(self.session, [1]), previous)
 
     async def test_pending_stops_before_download_only_in_its_exact_session(self):
         module, service, config = self.random_service()
@@ -105,10 +108,10 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
              patch.object(module, "send_pixiv_image", self.image), \
              patch.object(module.random, "shuffle", lambda items: None):
             result = await service._send_random_illusts_with_fallback(
-                "42", self.session, "tag", "test", [FakeIllust(1), FakeIllust(2)], config
+                "42", self.session, "tag", "test", [FakeIllust(1)], config
             )
-            self.assertFalse(result.completed)
-            self.assertTrue(result.had_sendable_candidates)
+            self.assertTrue(result.completed)
+            self.assertFalse(result.had_sendable_candidates)
             self.assertEqual(self.generated, [])
             self.assertEqual(self.messages, [])
             other = await service._send_random_illusts_with_fallback(
