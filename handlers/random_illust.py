@@ -1,13 +1,19 @@
+import asyncio
+
+from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 
 from ..utils.tag import validate_and_process_tags
 
 from ..utils.random_search import RandomSearchService
+from ..utils.proactive_delivery import QQ_OFFICIAL, proactive_platform_name
+from ..utils.proxy_observation import REQUEST_FAILED
 
 from ..utils.database import (
     add_random_tag,
     remove_random_tag,
-    get_random_tags,
+    get_session_push_status,
+    list_session_tags,
     suspend_random_search,
     resume_random_search,
     get_random_search_status,
@@ -62,13 +68,22 @@ class RandomIllustHandler:
         idx = int(index) - 1  # 转换为 0-indexed
         chat_id = event.get_group_id() or event.get_sender_id()
 
-        success, message = remove_random_tag(chat_id, idx)
+        success, message = await asyncio.to_thread(
+            remove_random_tag, chat_id, idx, session_id=event.unified_msg_origin
+        )
         yield event.plain_result(message)
 
     async def pixiv_random_list(self, event: AstrMessageEvent, args: str = ""):
         """列出当前群聊/用户的随机搜索标签"""
         chat_id = event.get_group_id() or event.get_sender_id()
-        tags = get_random_tags(chat_id)
+        try:
+            tags = await asyncio.to_thread(
+                list_session_tags, chat_id, event.unified_msg_origin
+            )
+        except Exception:
+            logger.exception("读取本会话随机标签失败。")
+            yield event.plain_result(REQUEST_FAILED)
+            return
 
         if not tags:
             yield event.plain_result("当前没有任何随机搜索标签。")
@@ -76,7 +91,8 @@ class RandomIllustHandler:
 
         msg = "当前随机搜索标签列表：\n"
         for i, tag_entry in enumerate(tags):
-            msg += f"{i + 1}. {tag_entry.tag}\n"
+            suffix = "（已暂停）" if tag_entry.is_suspended else ""
+            msg += f"{i + 1}. {tag_entry.tag}{suffix}\n"
 
         yield event.plain_result(msg)
 
@@ -121,20 +137,29 @@ class RandomIllustHandler:
         yield event.plain_result(message)
 
     async def pixiv_random_status(self, event: AstrMessageEvent):
-        """查看随机搜索队列状态"""
-        status = self.random_search_service.get_queue_status()
+        """查看当前会话的推送配置。"""
+        try:
+            session = event.unified_msg_origin
+            status = await asyncio.to_thread(get_session_push_status, session)
+            platform = proactive_platform_name(
+                self.random_search_service.context, session
+            )
+        except Exception:
+            logger.exception("读取本会话推送状态失败。")
+            yield event.plain_result(REQUEST_FAILED)
+            return
 
-        msg = "随机搜索队列状态：\n"
-        msg += f"队列大小: {status['queue_size']}\n"
-        msg += f"队列处理器运行中: {'是' if status['is_queue_processor_running'] else '否'}\n"
-        msg += f"活跃群组数量: {len(status['active_groups'])}\n"
-
-        if status["active_groups"]:
-            msg += f"活跃群组: {', '.join(status['active_groups'])}\n"
-
-        msg += f"总锁状态: {len(status['execution_locks'])} 个群组\n"
-
-        yield event.plain_result(msg)
+        lines = ["本会话推送配置"]
+        if platform in QQ_OFFICIAL:
+            lines.append("当前平台的定时推送已停用。")
+        lines.append(f"随机标签：启用 {status.active_tags} 项，共 {status.tags} 项")
+        if status.rankings:
+            lines.append(
+                f"随机榜单：启用 {status.active_rankings} 项，共 {status.rankings} 项"
+            )
+        suffix = "" if self.pixiv_config.subscription_enabled else "（已停用）"
+        lines.append(f"画师订阅：{status.artists} 位{suffix}")
+        yield event.plain_result("\n".join(lines))
 
     async def pixiv_random_force(self, event: AstrMessageEvent):
         """强制执行当前群聊的随机搜索（调试用）"""

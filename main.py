@@ -1,7 +1,6 @@
 import asyncio
 from copy import copy
 from typing import Dict, Any
-import aiohttp
 
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.star import Context, Star, StarTools
@@ -46,7 +45,7 @@ class PixivSearchPlugin(Star):
     配置通过 AstrBot WebUI 进行管理。
     用法:
         /pixiv <标签1>,<标签2>,...  搜索 Pixiv 插画
-        /pixiv help                 查看帮助信息
+        /pixiv 帮助                 查看帮助信息
     可在配置中设置认证信息、返回数量和 R18 过滤模式。
     """
 
@@ -79,7 +78,6 @@ class PixivSearchPlugin(Star):
         self.fanbox_handler = FanboxHandler(self.pixiv_config, context=context)
 
         self._refresh_task: asyncio.Task = None
-        self._http_session = None
         self.sub_service = None
         self.random_search_service = None
 
@@ -183,6 +181,7 @@ class PixivSearchPlugin(Star):
             "random_suspend": self.pixiv_random_suspend,
             "random_resume": self.pixiv_random_resume,
             "random_status": self.pixiv_random_status,
+            "random_list": self.pixiv_random_list,
         }
         if request.action in methods:
             # Call main methods so their management guards also cover short commands.
@@ -458,7 +457,7 @@ class PixivSearchPlugin(Star):
 
     @command("pixiv_random_status")
     async def pixiv_random_status(self, event: AstrMessageEvent):
-        """查看随机搜索队列状态"""
+        """查看本会话的随机推送和画师订阅状态。"""
         async for result in self.random_illust_handler.pixiv_random_status(event):
             yield result
 
@@ -583,14 +582,6 @@ class PixivSearchPlugin(Star):
         self._refresh_task = self.client_wrapper._refresh_task
 
         logger.info("Pixiv 搜索插件已停用。")
-        # 关闭HTTP会话
-        if self._http_session and not self._http_session.closed:
-            await self._http_session.close()
-
-    async def _get_http_session(self):
-        if self._http_session is None or self._http_session.closed:
-            self._http_session = aiohttp.ClientSession()
-        return self._http_session
 
     async def pixiv_llm_search(self, query: str, search_type: str = "illust") -> str:
         """

@@ -69,6 +69,15 @@ class MetadataAndSchemaTest(unittest.TestCase):
         self.assertEqual(info["version"], metadata["version"])
         self.assertEqual(info["homepage"], metadata["repo"])
 
+    def test_new_installs_hide_work_ids_and_respect_explicit_details(self):
+        install_config_import_stubs()
+        from utils.config import PixivConfig
+
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        self.assertIs(schema["show_details"]["default"], False)
+        self.assertIs(PixivConfig({}).show_details, False)
+        self.assertIs(PixivConfig({"show_details": True}).show_details, True)
+
     def test_command_config_schema_matches_webui_limits_for_shared_keys(self):
         install_config_import_stubs()
         from utils.config import PixivConfigManager

@@ -1,12 +1,6 @@
 # AstrBot Pixiv 搜索插件
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/vmoranv-reborn/astrbot_plugin_pixiv_search)
-[![文档](https://img.shields.io/badge/AstrBot-%E6%96%87%E6%A1%A3-blue)](https://astrbot.app)
-[![aiohttp](https://img.shields.io/pypi/v/aiohttp.svg)](https://pypi.org/project/aiohttp/)
-
-![:@astrbot_plugin_pixiv_search](https://count.getloli.com/get/@astrbot_plugin_pixiv_search?theme=booru-lewd)
-
-这是一个为 [AstrBot](https://astrbot.app) 开发的 Pixiv 搜索插件，让你可以在聊天中轻松搜索和获取 Pixiv 插画作品。
+本版本由 [RhoninSeiei](https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn) 独立维护。安装和更新以该仓库为准，保留原有插件标识及 `pixiv_search` 数据目录。不要用其他仓库的同名插件覆盖现有安装。
 
 ## ✨ 核心特性
 
@@ -27,9 +21,10 @@
 - `/pixiv 订阅 <画师ID或主页链接>` - 订阅画师，支持 `https://www.pixiv.net/users/123456`
 - `/pixiv 取消订阅 <画师ID或主页链接>` - 取消画师订阅
 - `/pixiv 订阅列表` - 查看当前会话的画师订阅
-- `/pixiv 暂停推送`、`/pixiv 恢复推送` - 暂停或恢复当前会话的随机标签和随机排行榜推送，不影响画师订阅
-- `/pixiv 推送状态` - 查看随机推送队列状态
-- `/pixiv 帮助` - 查看短命令帮助；完整帮助仍使用 `/pixiv_help`
+- `/pixiv 暂停推送`、`/pixiv 恢复推送` - 暂停或恢复随机标签推送，不影响画师订阅
+- `/pixiv 标签列表` - 查看本会话的随机标签，已暂停的标签仍可查看
+- `/pixiv 推送状态` - 查看本会话的随机推送配置和画师订阅数量
+- `/pixiv` 或 `/pixiv 帮助` - 查看常用命令；完整帮助仍使用 `/pixiv_help`
 
 例如：`/pixiv 搜图 white dress,初音ミク,-ntr 3张`。标签可包含空格，数量必须独立放在末尾。
 仅首个词完整匹配上述中文命令时进行分派；其他 `/pixiv <标签>` 搜索及原有长命令保持兼容，旧式搜索不会解析末尾数量。
@@ -80,7 +75,7 @@ LLM 插画与小说工具的过滤参数只能收紧当前内容策略，不能�
 - `/pixiv_random_del <序号>` - 删除指定序号的随机搜索标签
 - `/pixiv_random_suspend` - 暂停当前群聊的随机搜索
 - `/pixiv_random_resume` - 恢复当前群聊的随机搜索
-- `/pixiv_random_status` - 查看随机搜索队列状态
+- `/pixiv_random_status` - 查看本会话的推送配置，与 `/pixiv 推送状态` 相同
 - `/pixiv_random_force` - 强制执行当前群聊的随机搜索（调试用）
 
 ### 随机排行榜功能
@@ -168,24 +163,9 @@ LLM 插画与小说工具的过滤参数只能收紧当前内容策略，不能�
 - [pixivpy3 官方文档](https://pypi.org/project/pixivpy3/)
 - [Pixiv OAuth 教程](https://gist.github.com/ZipFile/c9ebedb224406f4f11845ab700124362)
 
-### 部署反代服务（中国大陆用户）
+### 网络配置
 
-若无法使用代理且直连 Pixiv API 失败，可自建 Cloudflare Workers 反向代理：
-
-**仓库地址**: [vmoranv/pixiv-proxy](https://github.com/vmoranv/pixiv-proxy)
-
-**部署步骤**：
-
-1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com)
-2. 进入 **Workers & Pages** → **Create Application** → **Create Worker**
-3. 将 [pixiv-proxy.js](https://raw.githubusercontent.com/vmoranv/pixiv-proxy/main/pixiv-proxy.js) 的代码粘贴到编辑器中
-4. 点击 **Deploy** 部署
-5. 部署完成后复制 Worker 域名（如 `xxx.workers.dev`）
-6. 在插件配置中设置：
-   - `api_proxy_host` = `xxx.workers.dev`（用于 API 访问）
-   - 或 `image_proxy_host` = `xxx.workers.dev`（用于图片下载）
-
-> **提示**: 建议绑定自定义域名以避免 `workers.dev` 域名被墙
+在管理面板配置 `proxy` 时，认证、API 请求和本地图片下载优先使用该代理。未配置时，可按实际网络环境分别设置 `api_proxy_host` 和 `image_proxy_host`。只使用可信服务，勿在聊天中提供凭据。
 
 ## 📝 使用示例
 
@@ -289,7 +269,7 @@ LLM 插画与小说工具的过滤参数只能收紧当前内容策略，不能�
 | `min_views` | 过滤阅读量小于该值的插画，0 表示关闭 | 0 |
 | `min_likes` | 过滤点赞数小于该值的插画，0 表示关闭；若 API 未返回点赞字段则自动忽略 | 0 |
 | `deep_search_depth` | 深度搜索时搜索页数深度 (-1无限制, 0-50) | 3 |
-| `show_details` | 是否在发送图片时附带详细信息 | true |
+| `show_details` | 是否附带详情和作品 ID；显式设置优先 | false |
 | `forward_threshold` | 是否启用消息转发功能 | false |
 | `show_filter_result` | 是否显示过滤内容提示 | true |
 | `single_response_mode` | 是否仅在搜索完成后发送一条合并消息 | true |
@@ -316,13 +296,11 @@ LLM 插画与小说工具的过滤参数只能收紧当前内容策略，不能�
 
 ## 🔧 故障排除
 
-**SSL 错误**: 如遇到 `SSLError`，请更新 DNS 解析设置。参考: [SSLError 解决方案](https://github.com/upbit/pixivpy/issues/244)
+**连接失败**：先区分认证、API 请求和图片下载哪个环节失败，检查对应网络路径。连接中断不能单独证明令牌失效。
 
-**模块未找到**: 重启 AstrBot 以确保依赖正确安装
+**模块未找到**：核对插件依赖是否安装在 AstrBot 实际运行的 Python 环境中。
 
 **API 认证失败**: 检查 `refresh_token` 是否有效和正确配置
-
-**无代理直连失败**: 若在中国大陆无法使用代理且 ByPassSniApi 模式失效，可自建 Cloudflare Workers 反向代理。详见 [vmoranv/pixiv-proxy](https://github.com/vmoranv/pixiv-proxy) 仓库，部署后在插件配置中设置 `api_proxy_host` 为你的 Worker 域名。
 
 **Fanbox 帖子获取失败**: 可能触发 Cloudflare 或帖子受限。可先用 `/pixiv_fanbox_creator` 查看公开帖子，必要时配置 `fanbox_sessid`；若官方仍 403，建议同时配置 `fanbox_cookie`（完整 Cookie，含 `cf_clearance`）和 `fanbox_user_agent`（与浏览器一致）；也可切换 `fanbox_data_source=nekohouse` 仅走归档数据。
 
@@ -332,17 +310,7 @@ LLM 插画与小说工具的过滤参数只能收紧当前内容策略，不能�
 
 - [AstrBot 官方文档](https://astrbot.app/)
 - [插件开发指南](https://astrbot.app/develop/plugin.html)
-- [问题反馈](https://github.com/vmoranv-reborn/astrbot_plugin_pixiv_search/issues)
-
-## ⭐ 项目统计
-
-<div align="center">
-
-[![Star History Chart](https://api.star-history.com/svg?repos=vmoranv-reborn/astrbot_plugin_pixiv_search&type=Date)](https://star-history.com/#vmoranv-reborn/astrbot_plugin_pixiv_search&Date)
-
-![Analytics](https://repobeats.axiom.co/api/embed/9e6727cd94536119069eebccfe45b505ac499470.svg "Repobeats analytics image")
-
-</div>
+- [本版本维护仓库](https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn)
 
 ## 📄 许可证
 

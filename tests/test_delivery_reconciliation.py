@@ -67,6 +67,22 @@ class DeliveryReconciliationTest(unittest.TestCase):
         with self.assertRaises(sqlite3.DatabaseError):
             self.database.resolve_delivery(self.session, 1, delivered=False)
 
+    def test_session_overview_isolated_across_adapters_even_for_same_chat_id(self):
+        db = self.database
+        db.initialize_database()
+        other = "other:GroupMessage:42"
+        db.RandomSearchTag.create(chat_id="42", session_id=self.session, tag="ours", is_suspended=True)
+        db.RandomSearchTag.create(chat_id="42", session_id=other, tag="foreign")
+        db.RandomRankingConfig.create(chat_id="42", session_id=other, mode="day")
+        db.Subscription.create(chat_id="42", session_id=self.session, sub_type="artist", target_id="8")
+        self.assertEqual(db.get_session_push_status(self.session), (0, 1, 0, 0, 1))
+        self.assertEqual(db.get_session_push_status(other), (1, 1, 1, 1, 0))
+        self.assertEqual(db.get_session_push_status("bot:FriendMessage:42"), (0, 0, 0, 0, 0))
+        self.assertEqual([r.tag for r in db.list_session_tags("42", self.session)], ["ours"])
+        self.assertFalse(db.remove_random_tag("42", 1, session_id=self.session)[0])
+        self.assertTrue(db.remove_random_tag("42", 0, session_id=self.session)[0])
+        self.assertEqual([r.tag for r in db.list_session_tags("42", other)], ["foreign"])
+
 
 if __name__ == "__main__":
     unittest.main()

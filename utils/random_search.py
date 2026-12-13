@@ -40,13 +40,12 @@ from .random_empty_retry import (
     build_retry_source_sequence,
     enforce_random_push_delivery_policy,
     is_random_push_image_failure_notice,
-    is_send_timeout_after_accept,
     resolve_retry_depth,
 )
 from .group_send_lock import get_group_send_lock, get_group_send_lock_registry
 from .random_schedule import normalize_schedule_time
 from .random_group_config import resolve_random_search_runtime_config
-from .delivery_guard import guarded_send, recent_sent_illust_ids
+from .delivery_guard import guarded_send, random_delivery_history
 from .proactive_delivery import QQ_OFFICIAL, proactive_platform_name
 
 
@@ -283,10 +282,6 @@ class RandomSearchService:
 
         return MockEvent()
 
-    def _is_send_timeout_after_accept(self, error) -> bool:
-        """判断 QQ sendMsg 是否在受理后等待消息更新回执超时。"""
-        return is_send_timeout_after_accept(error)
-
     def _sent_retention_days(self):
         return getattr(
             getattr(self, "pixiv_config", None), "random_sent_illust_retention_days", 7
@@ -416,10 +411,6 @@ class RandomSearchService:
                         )
                         continue
 
-                    logger.info(f"准备向 session_id: {session_id} 发送消息")
-                    if hasattr(message_content, "chain"):
-                        logger.info(f"消息链长度: {len(message_content.chain)}")
-
                     sent_ids = await self._send_message_with_attempt_record(
                         chat_id=chat_id,
                         session_id=session_id,
@@ -494,6 +485,9 @@ class RandomSearchService:
         initial_illusts,
         config: FilterConfig,
     ) -> RandomSearchExecutionResult:
+        if proactive_platform_name(self.context, session_id) in QQ_OFFICIAL:
+            return RandomSearchExecutionResult(completed=False)
+
         filtered_illusts, filter_msgs = filter_illusts_with_reason(
             initial_illusts, config
         )
@@ -518,11 +512,12 @@ class RandomSearchService:
             return RandomSearchExecutionResult(had_sendable_candidates=False)
 
         candidates = list(filtered_illusts)
+        unresolved = frozenset()
         candidate_ids = [self._get_illust_id(item) for item in candidates]
         candidate_ids = [value for value in candidate_ids if value is not None]
         if candidate_ids:
             try:
-                recent_ids = await recent_sent_illust_ids(
+                recent_ids, unresolved = await random_delivery_history(
                     session_id, candidate_ids, self._sent_retention_days()
                 )
             except Exception as error:
@@ -552,6 +547,12 @@ class RandomSearchService:
 
         for illust in candidates:
             if sent_image_count >= target_count:
+                break
+
+            # Keep the no-substitution policy; guarded_send still owns the final CAS.
+            if self._get_illust_id(illust) in unresolved:
+                logger.debug("随机推送命中待核实作品，停止本批次，未下载或重发。")
+                stopped = True
                 break
 
             delivery = await self._send_random_illust_with_retry(
@@ -836,8 +837,6 @@ class RandomSearchService:
         else:
             source_sequence = [selected]
 
-        first_option = source_sequence[0]
-
         for index, option in enumerate(source_sequence):
             if index > 0:
                 logger.info(
@@ -849,39 +848,13 @@ class RandomSearchService:
             else:
                 result = await self._execute_ranking_search(chat_id, option[1])
 
-            if not result.completed:
-                return result.sent_count
-            if result.had_sendable_candidates:
+            if not result.completed or result.had_sendable_candidates:
                 return result.sent_count
 
         logger.info(
             f"群组 {chat_id}: 随机搜索所有来源均无可发送作品，已静默结束本次任务"
         )
         return 0
-
-    def _option_name(self, option) -> str:
-        if option[0] == "tag":
-            return option[1].tag
-        return option[1].mode
-
-    def _option_session_id(self, option) -> str:
-        return option[1].session_id
-
-    async def _send_no_result_notice(self, chat_id: str, option):
-        source_type = option[0]
-        source_name = self._option_name(option)
-        session_id = self._option_session_id(option)
-        message_content = MessageChain().message("没有找到符合条件的作品。")
-        await self._send_message_with_attempt_record(
-            chat_id=chat_id,
-            session_id=session_id,
-            source_type=source_type,
-            source_name=source_name,
-            message_content=message_content,
-            related_illust_ids=[],
-            success_log=f"随机搜索空结果提示已发送至 {session_id}",
-            failure_log=f"向 {session_id} 发送随机搜索空结果提示失败",
-        )
 
     async def _fetch_tag_illusts(
         self,
@@ -1032,7 +1005,7 @@ class RandomSearchService:
                 exclude_tags,
                 all_illusts,
             )
-            if result.had_sendable_candidates:
+            if not result.completed or result.had_sendable_candidates:
                 return result
 
             current_depth = deep_search_depth
@@ -1065,7 +1038,7 @@ class RandomSearchService:
                     exclude_tags,
                     all_illusts,
                 )
-                if result.had_sendable_candidates:
+                if not result.completed or result.had_sendable_candidates:
                     return result
                 current_depth = retry_depth
 
@@ -1181,19 +1154,6 @@ class RandomSearchService:
             )
         except Exception as e:
             logger.error(f"恢复群组 {chat_id} 调度时间失败: {e}")
-
-    def get_queue_status(self) -> dict:
-        """获取队列状态信息，用于调试和监控"""
-        return {
-            "queue_size": self.task_queue.qsize(),
-            "is_queue_processor_running": self.is_queue_processor_running,
-            "max_concurrent_random_jobs": self.max_concurrent_random_jobs,
-            "active_queue_tasks": len(self._active_queue_tasks),
-            "execution_locks": dict(self.execution_locks),
-            "active_groups": [
-                chat_id for chat_id, locked in self.execution_locks.items() if locked
-            ],
-        }
 
     async def force_execute_group(self, chat_id: str) -> bool:
         """强制执行指定群组的随机搜索（用于调试）"""

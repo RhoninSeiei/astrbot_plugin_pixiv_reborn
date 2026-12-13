@@ -205,10 +205,13 @@ async def unresolved_deliveries(session_id, *, ledger=None):
     return await asyncio.to_thread((ledger or get_delivery_ledger()).unresolved, session_id)
 
 
-async def recent_sent_illust_ids(session_id, illust_ids, retention_days, *, ledger=None):
+async def random_delivery_history(session_id, illust_ids, retention_days, *, ledger=None):
+    """Use one read for expiring history and non-expiring delivery holds."""
     rows = await delivery_status(session_id, illust_ids, ledger=ledger)
     cutoff = _sent_cutoff(retention_days)
-    return frozenset(key for key, row in rows.items() if _recent_sent(row, cutoff))
+    recent = frozenset(key for key, row in rows.items() if _recent_sent(row, cutoff))
+    unresolved = frozenset(key for key, row in rows.items() if row["state"] in UNRESOLVED)
+    return recent, unresolved
 
 
 async def resolve_delivery(session_id, illust_ids, *, attempt_token, resolution, note, ledger=None):

@@ -1,5 +1,6 @@
 import peewee as pw
 from datetime import datetime, timedelta
+from typing import NamedTuple
 from astrbot.api import logger
 from astrbot.api.star import StarTools
 
@@ -418,20 +419,31 @@ def add_random_tag(chat_id: str, session_id: str, tag: str) -> (bool, str):
         return False, f"添加失败: {e}"
 
 
-def remove_random_tag(chat_id: str, tag_index: int) -> (bool, str):
+def list_session_tags(chat_id: str, session_id: str) -> list:
+    """List and delete by the same stable index, even while paused."""
+    return list(
+        RandomSearchTag.select()
+        .where(
+            (RandomSearchTag.chat_id == chat_id)
+            & (RandomSearchTag.session_id == session_id)
+        )
+        .order_by(RandomSearchTag.tag)
+    )
+
+
+def remove_random_tag(chat_id: str, tag_index: int, *, session_id: str) -> tuple[bool, str]:
     """删除随机搜索标签 (按索引)"""
     try:
-        tags = list(RandomSearchTag.select().where(RandomSearchTag.chat_id == chat_id))
-        if 0 <= tag_index < len(tags):
+        with db.atomic():
+            tags = list_session_tags(chat_id, session_id)
+            if not 0 <= tag_index < len(tags):
+                return False, "无效的标签序号。"
             tag_entry = tags[tag_index]
-            tag_name = tag_entry.tag
             tag_entry.delete_instance()
-            return True, f"成功删除标签: {tag_name}"
-        else:
-            return False, "无效的标签序号。"
+            return True, f"成功删除标签: {tag_entry.tag}"
     except Exception as e:
         logger.error(f"删除随机标签失败: {e}")
-        return False, f"删除失败: {e}"
+        return False, "删除标签失败，请稍后再试。"
 
 
 def get_random_tags(chat_id: str) -> list:
@@ -493,6 +505,34 @@ def resume_random_search(chat_id: str) -> (bool, str):
     except Exception as e:
         logger.error(f"恢复随机搜索失败: {e}")
         return False, f"恢复失败: {e}"
+
+
+class SessionPushStatus(NamedTuple):
+    active_tags: int
+    tags: int
+    active_rankings: int
+    rankings: int
+    artists: int
+
+
+def get_session_push_status(session_id: str) -> SessionPushStatus:
+    """Read only this session's configured sources, not the global worker queue."""
+    if not session_id:
+        raise ValueError("Missing session")
+
+    def counts(model):
+        flags = list(
+            model.select(model.is_suspended)
+            .where(model.session_id == session_id)
+            .scalars()
+        )
+        return flags.count(False), len(flags)
+
+    with db.atomic():
+        artists = Subscription.select().where(
+            (Subscription.session_id == session_id) & (Subscription.sub_type == "artist")
+        ).count()
+        return SessionPushStatus(*counts(RandomSearchTag), *counts(RandomRankingConfig), artists)
 
 
 def get_random_search_status(chat_id: str) -> (bool, bool):

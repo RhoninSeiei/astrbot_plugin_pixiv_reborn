@@ -328,60 +328,12 @@ class NovelHandler:
 
         try:
             # 使用 asyncio.to_thread 包装同步 API 调用
-            try:
-                comments_result = await self.client_wrapper.call_pixiv_api(
-                    self.client.novel_comments,
-                    novel_id=int(novel_id),
-                    offset=int(offset) if offset else None,
-                    include_total_comments=True,
-                )
-            except Exception as api_error:
-                # 捕获API调用本身的错误，特别是JSON解析错误
-                error_msg = str(api_error)
-                if "parse_json() error" in error_msg:
-                    logger.error(
-                        f"Pixiv 插件：小说评论API返回空响应或非JSON格式 - {error_msg}"
-                    )
-
-                    # 添加调试代码：尝试直接获取原始响应
-                    try:
-                        import requests
-
-                        url = f"{self.client.hosts}/v1/novel/comments"
-                        params = {
-                            "novel_id": novel_id,
-                            "include_total_comments": "true",
-                        }
-                        if offset:
-                            params["offset"] = offset
-
-                        headers = {
-                            "User-Agent": "PixivAndroidApp/5.0.64 (Android 6.0)",
-                            "Authorization": f"Bearer {self.client.access_token}",
-                        }
-
-                        debug_response = await asyncio.to_thread(
-                            requests.get, url, params=params, headers=headers
-                        )
-                        logger.error(
-                            f"Pixiv 插件：调试信息 - 小说评论原始响应状态码: {debug_response.status_code}"
-                        )
-                        logger.error(
-                            f"Pixiv 插件：调试信息 - 小说评论原始响应内容: {debug_response.text[:500]}"
-                        )
-
-                        yield event.plain_result(REQUEST_FAILED)
-                    except Exception as debug_e:
-                        logger.error(f"Pixiv 插件：小说评论调试请求失败 - {debug_e}")
-                        yield event.plain_result(REQUEST_FAILED)
-                    return
-                    yield event.plain_result(
-                        "获取小说评论时发生错误: API返回空响应，可能是该小说没有评论或API限制"
-                    )
-                    return
-                else:
-                    # 重新抛出其他类型的错误
-                    raise api_error
+            comments_result = await self.client_wrapper.call_pixiv_api(
+                self.client.novel_comments,
+                novel_id=int(novel_id),
+                offset=int(offset) if offset else None,
+                include_total_comments=True,
+            )
 
             # 检查返回结果是否有效
             if not comments_result:

@@ -5,25 +5,17 @@ from dataclasses import dataclass
 from .pixiv_ids import parse_pixiv_user_id
 
 
-CHAT_HELP = """Pixiv 聊天命令：
-/pixiv 搜图 <标签> [N张]（N 为 1-10，仅本次生效）
+CHAT_HELP = """Pixiv 常用命令
+/pixiv 搜图 <标签> [1-10张]，例如 /pixiv 搜图 星空 3张
+/pixiv <标签> 也可直接搜图
 /pixiv 订阅 <画师ID或主页链接>
 /pixiv 取消订阅 <画师ID或主页链接>
 /pixiv 订阅列表
-/pixiv 查询作者（引用本机器人发送的单个作品图片）
-/pixiv 订阅画师（引用图片，管理权限与订阅命令相同）
-/pixiv 再来几张 [N张]（引用图片，默认同画师 3 个作品，N 为 1-10）
-/pixiv 待核实（管理员查看发送结果待确认的作品）
-/pixiv 确认送达 <作品ID>（管理员核实后确认）
-/pixiv 允许重发 <作品ID>（管理员核实未送达后解除限制，不立即发送）
-/pixiv 暂停推送（当前会话的随机标签和随机排行榜）
-/pixiv 恢复推送（当前会话的随机标签和随机排行榜）
-/pixiv 推送状态（随机推送队列状态）
-/pixiv 帮助
-标签支持空格、逗号及 -排除标签，例如：
-/pixiv 搜图 white dress,初音ミク,-ntr 3张
-原有 /pixiv <标签> 和全部长命令继续可用。
-完整帮助：/pixiv_help"""
+/pixiv 标签列表 · /pixiv 推送状态
+/pixiv 暂停推送 · /pixiv 恢复推送（仅随机标签）
+引用带作品链接或ID的单作品图：查询作者、订阅画师、再来几张
+核实投递：/pixiv 待核实
+/pixiv 帮助 · 完整命令：/pixiv_help"""
 
 _ALIASES = {
     "搜图": "search",
@@ -33,6 +25,7 @@ _ALIASES = {
     "暂停推送": "random_suspend",
     "恢复推送": "random_resume",
     "推送状态": "random_status",
+    "标签列表": "random_list",
     "帮助": "help",
     "查询作者": "quote_author",
     "订阅画师": "quote_subscribe",
@@ -68,7 +61,9 @@ def _artist_id(value: str) -> str:
 
 def parse_chat_command(tail: str) -> ChatCommand:
     parts = tail.strip().split(maxsplit=1)
-    if not parts or parts[0] not in _ALIASES:
+    if not parts:
+        return ChatCommand("help")
+    if parts[0] not in _ALIASES:
         return ChatCommand("legacy", tail)
 
     alias = parts[0]

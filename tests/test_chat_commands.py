@@ -152,7 +152,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
 
     def test_parser_only_dispatches_explicit_first_tokens(self):
         parse = self.commands.parse_chat_command
-        for tail in ("", "unknown tags", "help", "help more", "订阅风景 3张",
+        for tail in ("unknown tags", "help", "help more", "订阅风景 3张",
                      "foo 暂停推送", "搜图片 初音", "landscape  3张"):
             with self.subTest(tail=tail):
                 parsed = parse(tail)
@@ -244,10 +244,68 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
 
         self.plugin.illust_handler.pixiv_search_illust = search
         for tail in ("white  dress,初音 3张", "unknown action", "订阅风景",
-                     "foo 帮助", "help", "help more", ""):
+                     "foo 帮助", "help", "help more"):
             with self.subTest(tail=tail):
                 self.assertEqual(await self.route(tail), [tail])
-        self.assertEqual(len(received), 7)
+        self.assertEqual(len(received), 6)
+
+    async def test_empty_command_shows_common_actions_without_searching(self):
+        self.plugin.client_wrapper.authenticate = Mock(side_effect=AssertionError)
+        self.assertEqual(await self.route(""), await self.route("帮助"))
+        self.assertEqual(self.api_calls, [])
+
+    async def test_comment_parse_error_makes_no_second_request(self):
+        self.plugin.illust_handler.client.illust_comments = object()
+        self.plugin.illust_handler.client.hosts = "https://fixture.invalid"
+        self.plugin.illust_handler.client.access_token = "fixture"
+        self.plugin.client_wrapper.call_pixiv_api = AsyncMock(
+            side_effect=ValueError("parse_json() error")
+        )
+        direct_get = Mock(side_effect=AssertionError("no out-of-band request"))
+        with patch.dict(sys.modules, {"requests": module("requests", get=direct_get)}):
+            responses = [
+                item async for item in self.plugin.pixiv_illust_comments(
+                    FakeEvent("pixiv_illust_comments 123"), "123"
+                )
+            ]
+        self.assertEqual(responses, [self.main.REQUEST_FAILED])
+        direct_get.assert_not_called()
+        self.plugin.client_wrapper.call_pixiv_api.assert_awaited_once()
+
+    async def test_status_and_tag_list_use_this_session_only(self):
+        stubs = sys.modules[f"{PACKAGE}.utils.database"]
+        for name in (
+            "add_random_tag", "remove_random_tag", "get_session_push_status", "list_session_tags",
+            "suspend_random_search", "resume_random_search", "get_random_search_status",
+            "add_random_ranking", "remove_random_ranking", "list_random_rankings",
+        ):
+            setattr(stubs, name, Mock())
+        stubs.get_session_push_status.return_value = types.SimpleNamespace(
+            active_tags=0, tags=1, rankings=0, active_rankings=0, artists=3
+        )
+        stubs.list_session_tags.return_value = [types.SimpleNamespace(tag="test", is_suspended=True)]
+        handler_name = f"{PACKAGE}.handlers.random_illust"
+        del sys.modules[handler_name]
+        service = types.SimpleNamespace(context=object())
+        sys.modules[f"{PACKAGE}.utils.random_search"] = module(
+            "random_search", RandomSearchService=Mock(return_value=service)
+        )
+        handlers = importlib.import_module(handler_name)
+        self.plugin.random_illust_handler = handlers.RandomIllustHandler(
+            self.plugin.client_wrapper, self.plugin.pixiv_config, service.context
+        )
+        event = FakeEvent("pixiv 推送状态")
+        event.unified_msg_origin = "bot:GroupMessage:100"
+        result = [msg async for msg in self.plugin.pixiv_search_illust(event)]
+        stubs.get_session_push_status.assert_called_once_with(event.unified_msg_origin)
+        self.assertEqual(result, ["本会话推送配置\n随机标签：启用 0 项，共 1 项\n画师订阅：3 位"])
+        event.message = "pixiv 标签列表"
+        tags = [msg async for msg in self.plugin.pixiv_search_illust(event)]
+        stubs.list_session_tags.assert_called_once_with("100", event.unified_msg_origin)
+        self.assertIn("1. test（已暂停）", tags[0])
+        stubs.get_session_push_status.side_effect = RuntimeError("fixture error")
+        result = [msg async for msg in self.plugin.pixiv_random_status(event)]
+        self.assertEqual(result, [self.main.REQUEST_FAILED])
 
     async def test_local_astrbot_command_filter_full_tail(self):
         source = Path(os.environ.get("ASTRBOT_TEST_ROOT", str(ROOT.parent / "AstrBot"))) / "astrbot/core/star/filter/command.py"
@@ -309,6 +367,7 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
             ("暂停推送", "pixiv_random_suspend", ()),
             ("恢复推送", "pixiv_random_resume", ()),
             ("推送状态", "pixiv_random_status", ()),
+            ("标签列表", "pixiv_random_list", ()),
         )
         for tail, method, arguments in cases:
             calls = []

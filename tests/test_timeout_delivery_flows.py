@@ -70,7 +70,7 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertFalse(result.completed)
                 self.assertEqual((result.sent_count, result.sent_image_count), (0, 0))
-                self.assertEqual(len(self.generated), 1)
+                self.assertEqual(self.generated, [])
                 self.assertEqual(self.messages, [])
                 self.assertEqual(self.ledger.status(self.session, [1, 2]), {})
 
@@ -94,7 +94,47 @@ class TimeoutDeliveryFlowsTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(result.completed)
             self.assertEqual(len(self.messages), 1)
-            self.assertEqual([entry[0] for entry in self.generated], [1, 1])
+            self.assertEqual([entry[0] for entry in self.generated], [1])
+
+    async def test_pending_stops_before_download_only_in_its_exact_session(self):
+        module, service, config = self.random_service()
+        self.ledger.begin(self.session, [1])
+        before = self.ledger.status(self.session, [1])
+        self.error = None
+        with patch.object(delivery_guard, "get_delivery_ledger", return_value=self.ledger), \
+             patch.object(module, "send_pixiv_image", self.image), \
+             patch.object(module.random, "shuffle", lambda items: None):
+            result = await service._send_random_illusts_with_fallback(
+                "42", self.session, "tag", "test", [FakeIllust(1), FakeIllust(2)], config
+            )
+            self.assertFalse(result.completed)
+            self.assertTrue(result.had_sendable_candidates)
+            self.assertEqual(self.generated, [])
+            self.assertEqual(self.messages, [])
+            other = await service._send_random_illusts_with_fallback(
+                "42", "other:GroupMessage:42", "tag", "test", [FakeIllust(1)], config
+            )
+        self.assertEqual(self.ledger.status(self.session, [1]), before)
+        self.assertEqual(other.sent_count, 1)
+        self.assertEqual([entry[0] for entry in self.generated], [1])
+
+    async def test_concurrent_pending_after_preflight_still_blocks_transport(self):
+        module, service, config = self.random_service()
+
+        async def prepare(*args, **kwargs):
+            self.ledger.begin(self.session, [1])
+            async for message in self.image(*args, **kwargs):
+                yield message
+
+        with patch.object(delivery_guard, "get_delivery_ledger", return_value=self.ledger), \
+             patch.object(module, "send_pixiv_image", prepare):
+            result = await service._send_random_illusts_with_fallback(
+                "42", self.session, "tag", "test", [FakeIllust(1)], config
+            )
+        self.assertFalse(result.completed)
+        self.assertEqual(len(self.generated), 1)
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.ledger.status(self.session, [1])[1]["state"], "pending")
 
     async def test_random_definite_failure_keeps_three_retries_then_candidate_fallback(self):
         module, service, config = self.random_service()

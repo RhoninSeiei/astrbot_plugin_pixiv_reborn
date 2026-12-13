@@ -103,7 +103,7 @@ class PixivConfig:
         self.min_likes = self.config.get("min_likes", 0)
         self.show_filter_result = self.config.get("show_filter_result", True)
         self.single_response_mode = self.config.get("single_response_mode", True)
-        self.show_details = self.config.get("show_details", True)
+        self.show_details = self.config.get("show_details", False)
         self.deep_search_depth = self.config.get("deep_search_depth", 3)
         self.forward_threshold = self.config.get("forward_threshold", False)
         raw_send_method = str(self.config.get("image_send_method", "") or "").strip().lower()
