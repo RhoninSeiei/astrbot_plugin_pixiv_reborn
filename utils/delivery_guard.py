@@ -96,15 +96,16 @@ class DeliveryLedger:
             connection.close()
 
     def _rows(self, connection, session_id, ids):
-        # Query one key at a time to avoid SQLite's variable limit on large forwards.
+        # Leave room for the session parameter on SQLite builds limited to 999.
         rows = {}
-        for illust_id in ids:
-            row = connection.execute(
-                "SELECT * FROM delivery_uncertainty WHERE session_id=? AND illust_id=?",
-                (session_id, illust_id),
-            ).fetchone()
-            if row is not None:
-                rows[illust_id] = dict(row)
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            params = ",".join("?" for _ in chunk)
+            for row in connection.execute(
+                f"SELECT * FROM delivery_uncertainty WHERE session_id=? AND illust_id IN ({params})",
+                (session_id, *chunk),
+            ):
+                rows[row["illust_id"]] = dict(row)
         return rows
 
     def status(self, session_id, ids):
@@ -157,13 +158,22 @@ class DeliveryLedger:
                     raise ValueError("delivery attempt changed; refusing stale finalization")
             connection.commit()
 
-    def unresolved(self, session_id):
+    def unresolved(self, session_id, *, page=None):
         with self._connection() as connection:
-            return [dict(row) for row in connection.execute(
-                """SELECT * FROM delivery_uncertainty WHERE session_id=?
-                   AND state IN ('pending','unknown') ORDER BY updated_at,illust_id""",
-                (_session(session_id),),
-            )]
+            scope = "FROM delivery_uncertainty WHERE session_id=? AND state IN ('pending','unknown')"
+            order = " ORDER BY updated_at,illust_id"
+            args = (_session(session_id),)
+            if page is None:
+                return [dict(row) for row in connection.execute("SELECT * " + scope + order, args)]
+            if not isinstance(page, int) or page < 1:
+                raise ValueError("invalid page")
+            connection.execute("BEGIN")
+            total = connection.execute("SELECT COUNT(*) " + scope, args).fetchone()[0]
+            rows = connection.execute(
+                "SELECT illust_id,state,updated_at " + scope + order + " LIMIT 20 OFFSET ?",
+                (*args, (page - 1) * 20),
+            )
+            return total, [dict(row) for row in rows]
 
     def reconcile(self, session_id, ids, token, resolution, note):
         """CAS resolution of unknown or stale pending; call only with no active sends."""

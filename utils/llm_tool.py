@@ -23,6 +23,7 @@ from .tag import (
     is_r18g,
 )
 from .pixiv_utils import (
+    cleanup_pixiv_temp_files,
     send_pixiv_image,
     generate_safe_filename,
 )
@@ -339,6 +340,7 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
             search_target = candidate["search_target"]
             all_illusts = []
             seen_illust_ids = set()
+            checked = available = 0
             page_count = 0
             next_params = None
 
@@ -387,15 +389,17 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
                             break
                         unsent, _ = await self._partition_delivery_history(
                             event,
-                            all_illusts,
+                            all_illusts[checked:],
                             chat_id,
                             retention_days,
                         )
+                        checked = len(all_illusts)
                         sendable_unsent, _ = filter_illusts_with_reason(
                             unsent,
                             filter_config,
                         )
-                        if len(sendable_unsent) >= count:
+                        available += len(sendable_unsent)
+                        if available >= count:
                             break
 
                     await asyncio.sleep(0.2)
@@ -509,11 +513,17 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
                             f"pixiv_search_illust 跳过图片下载失败结果: {getattr(illust, 'id', 'unknown')}"
                         )
                         continue
-                    outcome = await guarded_send(
-                        str(getattr(event, "unified_msg_origin", "") or ""),
-                        [int(illust.id)],
-                        lambda: send_event_image(event, result, illust.id),
-                    )
+                    try:
+                        outcome = await guarded_send(
+                            str(getattr(event, "unified_msg_origin", "") or ""),
+                            [int(illust.id)],
+                            lambda: send_event_image(event, result, illust.id),
+                        )
+                    finally:
+                        try:
+                            await cleanup_pixiv_temp_files(result)
+                        except Exception:
+                            logger.warning("Pixiv 工具临时图片清理失败。")
                     if outcome.status == "blocked" and outcome.error is not None:
                         return (
                             f"已确认发送 {sent_count} 张图片；发送记录无法写入，"
@@ -662,17 +672,10 @@ class PixivIllustSearchTool(FunctionTool[AstrAgentContext]):
     async def _cached_sent_times(self, ids, chat_id):
         if not ids:
             return {}
-        from .database import SentIllust
+        from .history import sent_times
 
-        def read():
-            return {
-                row.illust_id: row.sent_at.astimezone(timezone.utc)
-                for row in SentIllust.select(SentIllust.illust_id, SentIllust.sent_at).where(
-                    (SentIllust.chat_id == chat_id) & SentIllust.illust_id.in_(ids)
-                )
-            }
-
-        return await asyncio.to_thread(read)
+        times = await asyncio.to_thread(sent_times, chat_id, ids)
+        return {key: value.astimezone(timezone.utc) for key, value in times.items()}
 
     async def _record_sent_illust(self, illust_id: int, chat_id: str) -> None:
         from .database import add_sent_illust

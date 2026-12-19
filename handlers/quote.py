@@ -213,20 +213,13 @@ class QuoteHandler:
         )
 
     async def _exclude_unavailable(self, event, items):
-        from ..utils.database import SentIllust
+        from ..utils.history import sent_times
 
         if not items:
             return []
         ids = [item.id for item in items]
 
-        def sent_ids():
-            # Unlike legacy convenience filters, a failed lookup must not fail open.
-            return {row.illust_id for row in SentIllust.select(SentIllust.illust_id).where(
-                (SentIllust.chat_id == str(event.get_group_id()))
-                & SentIllust.illust_id.in_(ids)
-            )}
-
-        old_sent = await asyncio.to_thread(sent_ids)
+        old_sent = set(await asyncio.to_thread(sent_times, str(event.get_group_id()), ids))
         states = await delivery_status(str(event.unified_msg_origin), ids)
         blocked = old_sent | {
             key for key, row in states.items() if row["state"] != "failed"

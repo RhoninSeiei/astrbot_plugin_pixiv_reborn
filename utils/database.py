@@ -1,8 +1,10 @@
 import peewee as pw
+from functools import wraps
 from datetime import datetime, timedelta
 from typing import NamedTuple
 from astrbot.api import logger
 from astrbot.api.star import StarTools
+from .history import sent_times
 
 # 使用 StarTools 获取标准数据目录
 data_dir = StarTools.get_data_dir("pixiv_search")
@@ -14,10 +16,23 @@ db = pw.SqliteDatabase(
     str(db_path),
     pragmas={
         "journal_mode": "wal",
-        "cache_size": -64000,
+        "cache_size": -2048,
         "foreign_keys": 1,
     },
 )
+
+
+def _db_operation(function):
+    """Peewee stores connections per thread. Close only ones opened by this operation."""
+    @wraps(function)
+    def scoped(*args, **kwargs):
+        owned = db.is_closed()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            if owned and not db.is_closed():
+                db.close()
+    return scoped
 
 
 class BaseModel(pw.Model):
@@ -296,6 +311,7 @@ def _ensure_database_indexes():
         logger.error(f"创建数据库索引失败: {e}")
 
 
+@_db_operation
 def add_subscription(
     chat_id: str,
     session_id_json: str,
@@ -337,6 +353,7 @@ def add_subscription(
         return False, f"添加订阅时发生未知错误: {e}"
 
 
+@_db_operation
 def remove_subscription(chat_id: str, sub_type: str, target_id: str) -> (bool, str):
     """
     移除订阅
@@ -364,6 +381,7 @@ def remove_subscription(chat_id: str, sub_type: str, target_id: str) -> (bool, s
         return False, f"移除订阅时发生未知错误: {e}"
 
 
+@_db_operation
 def list_subscriptions(chat_id: str) -> list:
     """
     列出指定聊天的订阅
@@ -379,6 +397,7 @@ def list_subscriptions(chat_id: str) -> list:
         return []
 
 
+@_db_operation
 def get_all_subscriptions() -> list:
     """
     获取所有订阅
@@ -390,6 +409,7 @@ def get_all_subscriptions() -> list:
         return []
 
 
+@_db_operation
 def update_last_notified_id(chat_id: str, sub_type: str, target_id: str, new_id: int):
     """
     更新最后通知的作品ID
@@ -406,6 +426,7 @@ def update_last_notified_id(chat_id: str, sub_type: str, target_id: str, new_id:
         logger.error(f"更新 last_notified_illust_id 时出错: {e}")
 
 
+@_db_operation
 def add_random_tag(chat_id: str, session_id: str, tag: str) -> (bool, str):
     """添加随机搜索标签"""
     try:
@@ -419,6 +440,7 @@ def add_random_tag(chat_id: str, session_id: str, tag: str) -> (bool, str):
         return False, f"添加失败: {e}"
 
 
+@_db_operation
 def list_session_tags(chat_id: str, session_id: str) -> list:
     """List and delete by the same stable index, even while paused."""
     return list(
@@ -431,6 +453,7 @@ def list_session_tags(chat_id: str, session_id: str) -> list:
     )
 
 
+@_db_operation
 def remove_random_tag(chat_id: str, tag_index: int, *, session_id: str) -> tuple[bool, str]:
     """删除随机搜索标签 (按索引)"""
     try:
@@ -446,6 +469,7 @@ def remove_random_tag(chat_id: str, tag_index: int, *, session_id: str) -> tuple
         return False, "删除标签失败，请稍后再试。"
 
 
+@_db_operation
 def get_random_tags(chat_id: str) -> list:
     """获取指定群聊的随机标签列表（只返回未暂停的标签）"""
     try:
@@ -459,6 +483,7 @@ def get_random_tags(chat_id: str) -> list:
         return []
 
 
+@_db_operation
 def get_all_random_search_groups() -> list:
     """获取所有启用了随机搜索的群聊ID"""
     try:
@@ -473,6 +498,7 @@ def get_all_random_search_groups() -> list:
         return []
 
 
+@_db_operation
 def suspend_random_search(chat_id: str) -> (bool, str):
     """暂停指定群聊的随机搜索"""
     try:
@@ -490,6 +516,7 @@ def suspend_random_search(chat_id: str) -> (bool, str):
         return False, f"暂停失败: {e}"
 
 
+@_db_operation
 def resume_random_search(chat_id: str) -> (bool, str):
     """恢复指定群聊的随机搜索"""
     try:
@@ -515,6 +542,7 @@ class SessionPushStatus(NamedTuple):
     artists: int
 
 
+@_db_operation
 def get_session_push_status(session_id: str) -> SessionPushStatus:
     """Read only this session's configured sources, not the global worker queue."""
     if not session_id:
@@ -535,6 +563,7 @@ def get_session_push_status(session_id: str) -> SessionPushStatus:
         return SessionPushStatus(*counts(RandomSearchTag), *counts(RandomRankingConfig), artists)
 
 
+@_db_operation
 def get_random_search_status(chat_id: str) -> (bool, bool):
     """
     获取指定群聊的随机搜索状态
@@ -553,6 +582,7 @@ def get_random_search_status(chat_id: str) -> (bool, bool):
         return False, False
 
 
+@_db_operation
 def get_random_search_group_config(chat_id: str):
     """获取指定群聊的随机搜索覆盖配置。"""
     try:
@@ -564,6 +594,7 @@ def get_random_search_group_config(chat_id: str):
         return None
 
 
+@_db_operation
 def upsert_random_search_group_config(
     chat_id: str,
     *,
@@ -600,6 +631,7 @@ def upsert_random_search_group_config(
         return None
 
 
+@_db_operation
 def add_sent_illust(illust_id: int, chat_id: str, sent_at: datetime = None):
     """记录已发送的作品"""
     try:
@@ -621,6 +653,7 @@ def add_sent_illust(illust_id: int, chat_id: str, sent_at: datetime = None):
         logger.error(f"添加已发送作品记录失败: {e}")
 
 
+@_db_operation
 def add_random_search_send_attempt(
     chat_id: str,
     session_id: str,
@@ -650,6 +683,7 @@ def add_random_search_send_attempt(
         logger.error(f"添加随机搜索发送尝试记录失败: {e}")
 
 
+@_db_operation
 def try_claim_random_search_execution(
     chat_id: str,
     now: datetime = None,
@@ -693,6 +727,7 @@ def try_claim_random_search_execution(
         return False
 
 
+@_db_operation
 def release_random_search_execution(chat_id: str, owner_token: str = None):
     """释放一个群聊的随机搜索执行领取记录。"""
     try:
@@ -706,6 +741,7 @@ def release_random_search_execution(chat_id: str, owner_token: str = None):
         logger.error(f"释放随机搜索执行权失败: {e}")
 
 
+@_db_operation
 def is_illust_sent(illust_id: int, chat_id: str) -> bool:
     """检查作品是否已发送过"""
     try:
@@ -721,6 +757,7 @@ def is_illust_sent(illust_id: int, chat_id: str) -> bool:
         return False
 
 
+@_db_operation
 def cleanup_old_sent_illusts(days: int = 1):
     """清理指定天数前的已发送作品记录"""
     try:
@@ -733,6 +770,7 @@ def cleanup_old_sent_illusts(days: int = 1):
         logger.error(f"清理过期已发送作品记录失败: {e}")
 
 
+@_db_operation
 def filter_sent_illusts(
     illusts, chat_id: str, retention_days: int | None = None
 ) -> list:
@@ -746,15 +784,10 @@ def filter_sent_illusts(
         if not candidate_ids:
             return list(illusts)
 
-        # 只查询当前候选中已发送的作品ID，避免读取该群全部历史记录
-        query = SentIllust.select(SentIllust.illust_id).where(
-            (SentIllust.chat_id == chat_id)
-            & (SentIllust.illust_id.in_(candidate_ids))
-        )
+        cutoff = None
         if retention_days is not None:
             cutoff = datetime.now() - timedelta(days=max(int(retention_days), 1))
-            query = query.where(SentIllust.sent_at >= cutoff)
-        sent_ids = {record.illust_id for record in query}
+        sent_ids = sent_times(chat_id, candidate_ids, cutoff)
 
         # 过滤掉已发送的作品
         filtered_illusts = []
@@ -771,6 +804,7 @@ def filter_sent_illusts(
         return illusts  # 出错时返回原列表
 
 
+@_db_operation
 def partition_sent_illusts(
     illusts,
     chat_id: str,
@@ -791,15 +825,7 @@ def partition_sent_illusts(
         current_time = now or datetime.now()
         days = max(int(retention_days), 1)
         cutoff = current_time - timedelta(days=days)
-        records = {
-            record.illust_id: record.sent_at
-            for record in SentIllust.select(
-                SentIllust.illust_id, SentIllust.sent_at
-            ).where(
-                (SentIllust.chat_id == str(chat_id))
-                & (SentIllust.illust_id.in_(candidate_ids))
-            )
-        }
+        records = sent_times(chat_id, candidate_ids, cutoff)
 
         unsent = []
         recent = []
@@ -817,6 +843,7 @@ def partition_sent_illusts(
         return items, []
 
 
+@_db_operation
 def get_schedule_time(chat_id: str) -> datetime:
     """获取指定群聊的下次执行时间"""
     try:
@@ -846,6 +873,7 @@ def get_schedule_time(chat_id: str) -> datetime:
         return None
 
 
+@_db_operation
 def set_schedule_time(chat_id: str, next_time: datetime):
     """设置指定群聊的下次执行时间"""
     try:
@@ -874,6 +902,7 @@ def set_schedule_time(chat_id: str, next_time: datetime):
         logger.error(f"设置调度时间失败: {e}")
 
 
+@_db_operation
 def remove_schedule_time(chat_id: str):
     """移除指定群聊的调度时间"""
     try:
@@ -887,6 +916,7 @@ def remove_schedule_time(chat_id: str):
         logger.error(f"移除调度时间失败: {e}")
 
 
+@_db_operation
 def get_all_schedule_times() -> dict:
     """获取所有群聊的调度时间"""
     try:
@@ -916,6 +946,7 @@ def get_all_schedule_times() -> dict:
 
 
 # 随机排行榜相关函数
+@_db_operation
 def add_random_ranking(
     chat_id: str, session_id: str, mode: str, date: str = None
 ) -> (bool, str):
@@ -933,6 +964,7 @@ def add_random_ranking(
         return False, f"添加失败: {e}"
 
 
+@_db_operation
 def remove_random_ranking(chat_id: str, index: int) -> (bool, str):
     """删除随机排行榜配置 (按索引)"""
     try:
@@ -951,6 +983,7 @@ def remove_random_ranking(chat_id: str, index: int) -> (bool, str):
         return False, f"删除失败: {e}"
 
 
+@_db_operation
 def get_random_rankings(chat_id: str) -> list:
     """获取指定群聊的随机排行榜配置列表（只返回未暂停的）"""
     try:
@@ -965,6 +998,7 @@ def get_random_rankings(chat_id: str) -> list:
         return []
 
 
+@_db_operation
 def get_all_random_ranking_groups() -> list:
     """获取所有启用了随机排行榜的群聊ID"""
     try:
@@ -979,6 +1013,7 @@ def get_all_random_ranking_groups() -> list:
         return []
 
 
+@_db_operation
 def list_random_rankings(chat_id: str) -> list:
     """列出指定群聊的所有随机排行榜配置"""
     try:

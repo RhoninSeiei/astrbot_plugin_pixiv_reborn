@@ -197,24 +197,32 @@ class PixivClientWrapper:
             return False
         return now - self._last_auth_failure_at < self._auth_failure_cooldown_seconds
 
-    def _mark_auth_success(self):
+    def _mark_auth_success(self, auth_result):
+        # Honor shorter server lifetimes without extending the local reuse window.
+        response = getattr(auth_result, "response", None) or auth_result
+        lifetime = getattr(response, "expires_in", None)
+        if isinstance(response, dict):
+            lifetime = response.get("expires_in")
+        try:
+            self._auth_ttl_seconds = max(0, min(1800, int(lifetime) - 30))
+        except (TypeError, ValueError, OverflowError):
+            self._auth_ttl_seconds = 1800
         self._last_auth_success_at = time.monotonic()
         self._last_auth_failure_at = None
 
     def _mark_auth_failure(self):
         self._last_auth_failure_at = time.monotonic()
 
-    async def _authenticate_with_retry(self, refresh_token: str) -> None:
+    async def _authenticate_with_retry(self, refresh_token: str):
         retry_count = self._coerce_int_config("pixiv_api_retry_count", 2, 0, 5)
         base_delay = self._coerce_float_config(
             "pixiv_api_retry_base_delay", 1.0, 0.0, 60.0
         )
         for attempt in range(retry_count + 1):
             try:
-                await asyncio.to_thread(
+                return await asyncio.to_thread(
                     self.client_api.auth, refresh_token=refresh_token
                 )
-                return
             except Exception as error:
                 if attempt >= retry_count or not self._is_retryable_api_error(error):
                     raise
@@ -249,8 +257,8 @@ class PixivClientWrapper:
                 return False
 
             try:
-                await self._authenticate_with_retry(self.pixiv_config.refresh_token)
-                self._mark_auth_success()
+                result = await self._authenticate_with_retry(self.pixiv_config.refresh_token)
+                self._mark_auth_success(result)
                 return True
             except Exception as e:
                 self._mark_auth_failure()
@@ -282,8 +290,9 @@ class PixivClientWrapper:
                 logger.info("Pixiv Token 刷新任务：尝试使用 Refresh Token 进行认证...")
                 try:
                     async with self._auth_lock:
-                        await self._authenticate_with_retry(current_refresh_token)
-                        self._mark_auth_success()
+                        result = await self._authenticate_with_retry(current_refresh_token)
+                        self._mark_auth_success(result)
+                        del result
                     logger.info("Pixiv Token 刷新任务：认证调用成功。")
 
                 except PixivError as pe:

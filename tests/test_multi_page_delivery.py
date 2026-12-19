@@ -191,6 +191,129 @@ def load_illust_handler_module():
 
 
 class MultiPageDeliveryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_chain_limit_reclaims_all_pages_without_leaking_hidden_details(self):
+        from unittest.mock import patch
+        self.pixiv_utils._config.image_send_method = "file"
+
+        async def prepare(session, url):
+            return await self.pixiv_utils._build_image_from_bytes(b"abc")
+
+        with patch.object(self.pixiv_utils, "MAX_CHAIN_BYTES", 4), patch.object(
+            self.pixiv_utils, "_prepare_image_component", prepare
+        ):
+            results = [r async for r in self.pixiv_utils.send_pixiv_image(
+                object(), FakeEvent(), fake_illust(2), "private", show_details=False, send_all_pages=True
+            )]
+        self.assertEqual([r.text for r in results], ["图片下载失败"])
+        self.assertFalse(list(self.temp_dir.iterdir()))
+
+    async def test_cancel_during_forward_cleans_previous_nodes(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        self.pixiv_utils._config.show_details = False
+        self.pixiv_utils._config.image_send_method = "file"
+        image = await self.pixiv_utils._build_image_from_bytes(b"abc")
+        fetch = AsyncMock(side_effect=[image, asyncio.CancelledError()])
+        with patch.object(self.pixiv_utils, "Node", types.SimpleNamespace), patch.object(
+            self.pixiv_utils, "_download_component", fetch
+        ), self.assertRaises(asyncio.CancelledError):
+            async for _ in self.pixiv_utils.send_forward_message(
+                object(), FakeEvent(), [fake_illust(1), fake_illust(1)], lambda item: ""
+            ):
+                self.fail("partial forward was yielded")
+        self.assertFalse(list(self.temp_dir.iterdir()))
+
+    async def test_animation_budget_rejects_before_extract_and_complete_frames_only(self):
+        import zipfile
+        from unittest.mock import patch
+        archive = self.temp_dir / "archive.zip"
+        frames = [types.SimpleNamespace(delay=100)]
+        with zipfile.ZipFile(archive, "w") as out:
+            out.writestr("000000.jpg", b"frame")
+            out.writestr("unrelated", b"unrelated")
+        extract = self.pixiv_utils._extract_frames
+        with patch.object(self.pixiv_utils, "MAX_ZIP_BYTES", 4), self.assertRaises(ValueError):
+            extract(archive, self.temp_dir, frames)
+        self.assertFalse((self.temp_dir / "000000.jpg").exists())
+        extract(archive, self.temp_dir, frames)
+        self.assertFalse((self.temp_dir / "unrelated").exists())
+        self.assertEqual((self.temp_dir / "frames.txt").read_text().splitlines(),
+                         ["file '000000.jpg'", "duration 0.1"])
+
+    async def test_cancelled_conversion_kills_and_reaps_child(self):
+        import asyncio
+        from unittest.mock import AsyncMock, Mock, patch
+        waiting, killed = asyncio.Event(), asyncio.Event()
+
+        async def wait():
+            waiting.set()
+            await killed.wait()
+            return -9
+
+        proc = types.SimpleNamespace(wait=AsyncMock(side_effect=wait), returncode=None,
+                                     kill=Mock(side_effect=killed.set))
+        with patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)):
+            work = asyncio.create_task(self.pixiv_utils._run_ffmpeg(self.temp_dir))
+            await asyncio.wait_for(waiting.wait(), 1)
+            work.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(work, 1)
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.wait.await_count, 2)
+
+    async def test_cancelled_second_page_releases_first(self):
+        import asyncio
+        from unittest.mock import patch
+
+        self.pixiv_utils._config.image_send_method = "file"
+        path = self.temp_dir / "pixiv_first.jpg"
+        path.write_bytes(b"page")
+
+        async def prepare(session, url):
+            if session is None:
+                return None
+            if url.original.endswith("0.jpg"):
+                return FakeImage(path=str(path))
+            raise asyncio.CancelledError()
+
+        with patch.object(self.pixiv_utils, "_prepare_image_component", prepare):
+            with self.assertRaises(asyncio.CancelledError):
+                await self._collect_delivery(fake_illust(2))
+        self.assertFalse(path.exists())
+
+    async def test_stream_has_size_limit_and_removes_partial_on_cancel(self):
+        import asyncio
+        from contextlib import asynccontextmanager
+        from unittest.mock import patch
+
+        self.pixiv_utils._config.image_send_method = "file"
+        class Body:
+            status = 200
+            content_length = None
+            cancelled = False
+            async def iter_chunked(self, size):
+                yield b"abc"
+                if self.cancelled:
+                    raise asyncio.CancelledError()
+                yield b"def"
+
+        body = Body()
+        body.content = body
+
+        @asynccontextmanager
+        async def fetch(*args, **kwargs):
+            yield body
+
+        with patch.object(self.pixiv_utils, "observed_get", fetch), patch.object(
+            self.pixiv_utils, "MAX_MEDIA_BYTES", 5
+        ):
+            self.assertIsNone(await self.pixiv_utils.download_image(object(), "fixture"))
+            self.assertIsNone(await self.pixiv_utils.download_image(object(), "fixture", file_mode=True))
+            body.cancelled = True
+            with self.assertRaises(asyncio.CancelledError):
+                await self.pixiv_utils.download_image(object(), "fixture", file_mode=True)
+        self.assertFalse(list(self.temp_dir.iterdir()))
+
     async def asyncSetUp(self):
         install_import_stubs()
         from utils import pixiv_utils
@@ -471,7 +594,8 @@ class MultiPageDeliveryTest(unittest.IsolatedAsyncioTestCase):
         original_download = self.pixiv_utils.download_image
         original_build = self.pixiv_utils._build_image_from_bytes
 
-        async def fake_download(session, url, headers=None):
+        async def fake_download(session, url, headers=None, *, file_mode=False):
+            self.assertTrue(file_mode)
             return b"page-one" if url.endswith("/0.jpg") else None
 
         async def fake_build(data, ext=".jpg"):
@@ -502,7 +626,7 @@ class MultiPageDeliveryTest(unittest.IsolatedAsyncioTestCase):
         def fail_from_file_system(path, **kwargs):
             raise RuntimeError("component construction failed")
 
-        async def successful_download(session, url, headers=None):
+        async def successful_download(session, url, headers=None, *, file_mode=False):
             return b"image-bytes"
 
         FakeImage.fromFileSystem = staticmethod(fail_from_file_system)
@@ -585,7 +709,7 @@ class MultiPageDeliveryTest(unittest.IsolatedAsyncioTestCase):
         def partial_write_open(path, mode, **kwargs):
             return PartialWriteFile(path, mode)
 
-        async def successful_download(session, url, headers=None):
+        async def successful_download(session, url, headers=None, *, file_mode=False):
             return b"image-bytes"
 
         self.pixiv_utils.aiofiles.open = partial_write_open

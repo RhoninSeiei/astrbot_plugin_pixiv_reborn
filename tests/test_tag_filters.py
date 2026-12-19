@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from utils.tag import (
     FilterConfig,
+    PagedSample,
     filter_illusts_with_reason,
     merge_excluded_tags,
     normalize_excluded_tags,
@@ -64,6 +65,20 @@ class AutomaticPushExclusionNormalizationTest(unittest.TestCase):
 
 
 class TagFilterThresholdTests(unittest.TestCase):
+    def test_paged_sample_limits_objects_and_preserves_totals_and_filter_reasons(self):
+        cfg = FilterConfig(r18_mode="过滤 R18", ai_filter_mode="过滤 AI 作品",
+                           min_bookmarks=100, show_filter_result=True, return_count=3)
+        items = [make_illust(illust_id=i, total_bookmarks=i) for i in range(900)]
+        sample = PagedSample(cfg)
+        for start in range(0, len(items), 30):
+            sample.extend(items[start:start+30])
+            self.assertLessEqual(len(sample.items), 3)
+        expected, messages = filter_illusts_with_reason(items, cfg)
+        self.assertEqual((sample.total, sample.eligible), (900, len(expected)))
+        self.assertEqual(sample.messages(), messages)
+        self.assertEqual(len({item.id for item in sample.items}), 3)
+        self.assertTrue(all(item in expected for item in sample.items))
+
     def test_filters_bookmarks_views_and_likes(self):
         config = FilterConfig(
             r18_mode="允许 R18",

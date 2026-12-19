@@ -426,6 +426,47 @@ def _generate_no_result_messages(
     return msgs
 
 
+class PagedSample:
+    """Uniform reservoir over all eligible pages, retaining only selection and reason witnesses."""
+
+    def __init__(self, config):
+        self.config = config
+        self.total = self.eligible = 0
+        self.items = []
+        self.witnesses = {}
+
+    def extend(self, page):
+        cfg = self.config
+        for item in page:
+            self.total += 1
+            if cfg.show_filter_result:
+                if is_r18(item):
+                    self.witnesses["r18"] = item
+                if is_r18g(item):
+                    self.witnesses["g"] = item
+                if is_ai(item, cfg.ai_detection_mode):
+                    self.witnesses["ai"] = item
+                if cfg.excluded_tags and has_excluded_tags(item, cfg.excluded_tags):
+                    self.witnesses["tag"] = item
+                if cfg.enable_stat_filters:
+                    for reason in _get_low_stat_reasons([item], cfg):
+                        self.witnesses[reason] = item
+            if not _apply_filters(item, cfg):
+                continue
+            self.eligible += 1
+            if len(self.items) < cfg.return_count:
+                self.items.append(item)
+            else:
+                index = random.randrange(self.eligible)
+                if index < cfg.return_count:
+                    self.items[index] = item
+
+    def messages(self):
+        return _generate_filter_messages(
+            self.total, self.eligible, self.config, list(self.witnesses.values())
+        )
+
+
 def filter_illusts_with_reason(illusts, config: FilterConfig):
     """统一 R18/AI/排除标签/互动阈值过滤逻辑，返回过滤后的作品列表和提示。"""
     initial_count = len(illusts)
@@ -592,9 +633,13 @@ async def process_and_send_illusts(
         return message_content
 
     # 应用过滤
-    filtered_illusts, filter_msgs = filter_illusts_with_reason(initial_illusts, config)
-    initial_count = len(initial_illusts)
-    filtered_count = len(filtered_illusts)
+    if isinstance(initial_illusts, PagedSample):
+        filtered_illusts, filter_msgs = initial_illusts.items, initial_illusts.messages()
+        initial_count, filtered_count = initial_illusts.total, initial_illusts.eligible
+    else:
+        filtered_illusts, filter_msgs = filter_illusts_with_reason(initial_illusts, config)
+        initial_count = len(initial_illusts)
+        filtered_count = len(filtered_illusts)
 
     if config.single_response_mode:
         if not filtered_illusts:

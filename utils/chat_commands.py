@@ -19,7 +19,7 @@ CHAT_HELP = """Pixiv 常用命令
 /pixiv 标签列表 · /pixiv 推送状态
 /pixiv 暂停推送 · /pixiv 恢复推送（仅随机标签）
 引用本机器人新发的单作品图片：查询作者、订阅画师、再来几张（或再来2张）
-核实投递：/pixiv 待核实
+核实投递：/pixiv 待核实 [页码]
 /pixiv 帮助 · 完整命令：/pixiv_help"""
 
 _ALIASES = {
@@ -85,6 +85,10 @@ def parse_chat_command(tail: str) -> ChatCommand:
     alias = parts[0]
     action = _ALIASES[alias]
     argument = parts[1].strip() if len(parts) == 2 else ""
+    if action == "delivery_status":
+        if argument and not re.fullmatch(r"[1-9][0-9]{0,7}", argument):
+            raise ValueError("用法：/pixiv 待核实 [正整数页码]")
+        return ChatCommand(action, argument)
     if action in {"delivery_confirm", "delivery_retry"}:
         if not re.fullmatch(r"[0-9]{1,19}", argument) or not 0 < int(argument) < 2**63:
             raise ValueError(f"请输入有效的作品ID。用法：/pixiv {alias} <作品ID>")

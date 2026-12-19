@@ -203,6 +203,10 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
 
     def test_delivery_reconciliation_commands_are_strict(self):
         parse = self.commands.parse_chat_command
+        self.assertEqual(parse("待核实 2").argument, "2")
+        for tail in ("待核实 0", "待核实 -1", "待核实 2 3", "待核实 1.5"):
+            with self.assertRaises(ValueError):
+                parse(tail)
         self.assertEqual(parse("待核实").action, "delivery_status")
         for alias, action in (("确认送达", "delivery_confirm"), ("允许重发", "delivery_retry")):
             for value in ("1", "123", str(2**63 - 1)):
@@ -545,6 +549,22 @@ class ChatCommandsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(handler.pixiv_config, config)
         self.assertEqual(config.__dict__, snapshot)
         self.assertEqual(config.config, stored)
+
+    async def test_deep_and_and_queries_stop_repeating_cursors(self):
+        handler = self.plugin.illust_handler
+        handler.pixiv_config.deep_search_depth = -1
+        handler.client.parse_qs = lambda url: {"offset": 30}
+        item = types.SimpleNamespace(id=1, x_restrict=0, illust_ai_type=0,
+                                     tags=[types.SimpleNamespace(name="blue")])
+        for method in (handler.pixiv_deepsearch, handler.pixiv_and):
+            handler.client_wrapper.call_pixiv_api = AsyncMock(side_effect=[
+                types.SimpleNamespace(illusts=[item], next_url="more"),
+                types.SimpleNamespace(illusts=[item], next_url="more"),
+            ])
+            with patch.object(asyncio, "sleep", AsyncMock()):
+                result = [r async for r in method(FakeEvent(""), "sky,blue")]
+            self.assertEqual(handler.client_wrapper.call_pixiv_api.await_count, 2)
+            self.assertIsInstance(result[-1], tuple)
 
     async def test_explicit_single_result_respects_forced_forward(self):
         self.plugin.pixiv_config.single_response_mode = True

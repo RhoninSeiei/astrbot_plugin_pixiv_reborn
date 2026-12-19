@@ -6,6 +6,84 @@ from tests.test_random_push_retry import install_import_stubs, remove_import_stu
 
 
 class RandomSearchQueueConcurrencyTest(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_mid_claim_releases_only_its_own_lease(self):
+        from unittest.mock import patch
+        import threading
+        with tempfile.TemporaryDirectory() as root:
+            install_import_stubs(root)
+            from utils import random_search
+            service = self._make_service(random_search)
+            begin, finish = threading.Event(), threading.Event()
+
+            def acquire(group):
+                begin.set()
+                finish.wait(3)
+                return "delayed-owner"
+
+            service._claim_execution = acquire
+            with patch.object(random_search, "release_random_search_execution") as release:
+                task = asyncio.create_task(service._acquire_claim("sample"))
+                self.assertTrue(await asyncio.to_thread(begin.wait, 2))
+                task.cancel()
+                finish.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                release.assert_called_once_with("sample", "delayed-owner")
+
+    async def test_repeated_start_and_stop_rejects_duplicate_and_full_queue(self):
+        from types import SimpleNamespace as Obj
+        with tempfile.TemporaryDirectory() as root:
+            install_import_stubs(root)
+            from utils import random_search
+            service = random_search.RandomSearchService(Obj(client_api=object()),
+                                                       Obj(random_search_max_concurrent_jobs=1), None)
+            service._load_existing_schedules = lambda: None
+            for _ in range(2):
+                service.start()
+                service.start()
+                self.assertTrue(await service.force_execute_group("one"))
+                self.assertFalse(await service.force_execute_group("one"))
+                for n in range(3):
+                    self.assertTrue(await service.force_execute_group(str(n)))
+                self.assertFalse(await service.force_execute_group("overflow"))
+                await service.stop()
+                self.assertFalse(await service.force_execute_group("late"))
+                self.assertFalse(service.execution_locks)
+                await asyncio.wait_for(service.task_queue.join(), 1)
+
+    async def test_shutdown_drains_unstarted_claims_and_joins_workers(self):
+        from unittest.mock import Mock, patch
+        with tempfile.TemporaryDirectory() as root:
+            install_import_stubs(root)
+            from utils import random_search
+            service = self._make_service(random_search, 2)
+            service.scheduler = Mock(running=False)
+            service.max_concurrent_random_jobs = 2
+            ready = asyncio.Event()
+            started, released = [], []
+
+            async def run(group):
+                started.append(group)
+                if len(started) == 2:
+                    ready.set()
+                await asyncio.Event().wait()
+
+            service.execute_search_for_group = run
+            with patch.object(random_search, "release_random_search_execution",
+                              side_effect=lambda group, token: released.append((group, token))):
+                expected = [(str(i), f"token-{i}") for i in range(18)]
+                for item in expected:
+                    service.task_queue.put_nowait(item)
+                service._queue_processor_task = asyncio.create_task(service._task_queue_processor())
+                await asyncio.wait_for(ready.wait(), 2)
+                active = len(service._active_queue_tasks)
+                await service.stop()
+                await service.stop()
+                self.assertEqual(len(started), 2)
+                self.assertCountEqual(released, expected)
+                self.assertLessEqual(active, 2)
+                await asyncio.wait_for(service.task_queue.join(), 1)
+
     async def asyncTearDown(self):
         remove_import_stubs()
 
@@ -17,7 +95,7 @@ class RandomSearchQueueConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         service.execution_locks = {}
         service.group_locks = {}
         service._active_queue_tasks = set()
-        service.global_execution_semaphore = asyncio.Semaphore(max_concurrent_jobs)
+        service.max_concurrent_random_jobs = max_concurrent_jobs
         service._schedule_next_run_from_now = lambda chat_id, now, reason: now
         service._claim_execution = lambda chat_id: f"claim-{chat_id}"
         return service

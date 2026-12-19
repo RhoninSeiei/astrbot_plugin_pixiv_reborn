@@ -17,16 +17,21 @@ async def handle_delivery_command(event, action, argument=""):
     try:
         ledger = get_delivery_ledger()
         if action == "delivery_status":
-            rows = await asyncio.to_thread(ledger.unresolved, session)
-            if not rows:
+            page = int(argument or "1")
+            total, rows = await asyncio.to_thread(ledger.unresolved, session, page=page)
+            if not total:
                 yield event.plain_result("当前会话没有待核实的 Pixiv 发送记录。")
                 return
-            lines = [f"当前会话有 {len(rows)} 项发送结果待核实："]
-            for row in rows[:20]:
+            pages = (total + 19) // 20
+            if not rows:
+                yield event.plain_result(f"超出页码范围，当前共 {pages} 页。")
+                return
+            lines = [f"当前会话有 {total} 项发送结果待核实，第 {page}/{pages} 页："]
+            for row in rows:
                 label = "结果未知" if row["state"] == "unknown" else "发送中或执行中断"
                 lines.append(f"{row['illust_id']}：{label}，{row['updated_at']}")
-            if len(rows) > 20:
-                lines.append("仅显示最早的 20 项，处理后可再次查看。")
+            if page < pages:
+                lines.append(f"下一页：/pixiv 待核实 {page + 1}")
             lines.append("核对群内消息后使用 /pixiv 确认送达 <作品ID>；确认未收到才使用 /pixiv 允许重发 <作品ID>。")
             lines.append("允许重发只解除限制，不立即发送；误判可能导致重复。发送中记录需等待或由维护人员核查。")
             yield event.plain_result("\n".join(lines))

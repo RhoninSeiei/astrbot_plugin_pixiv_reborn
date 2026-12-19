@@ -142,7 +142,7 @@ class PixivSearchPlugin(Star):
             "name": "astrbot_plugin_pixiv_reborn",
             "author": "RhoninSeiei",
             "description": "Pixiv 图片搜索",
-            "version": "1.8.0",
+            "version": "1.8.1",
             "homepage": "https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn",
         }
 

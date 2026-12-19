@@ -1,7 +1,8 @@
 import asyncio
+from weakref import WeakValueDictionary
 
 
-_GROUP_SEND_LOCKS: dict[str, asyncio.Lock] = {}
+_GROUP_SEND_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 
 def get_group_send_lock(chat_id: str) -> asyncio.Lock:
@@ -13,5 +14,5 @@ def get_group_send_lock(chat_id: str) -> asyncio.Lock:
     return lock
 
 
-def get_group_send_lock_registry() -> dict[str, asyncio.Lock]:
+def get_group_send_lock_registry() -> WeakValueDictionary[str, asyncio.Lock]:
     return _GROUP_SEND_LOCKS

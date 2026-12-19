@@ -1,5 +1,6 @@
 import asyncio
 import random
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -95,10 +96,8 @@ class RandomSearchService:
         except (TypeError, ValueError):
             max_concurrent_jobs = 2
         self.max_concurrent_random_jobs = min(max(max_concurrent_jobs, 1), 8)
-        self.global_execution_semaphore = asyncio.Semaphore(
-            self.max_concurrent_random_jobs
-        )
-        self.task_queue = asyncio.Queue()  # 任务队列
+        self.task_queue = asyncio.Queue(maxsize=4 * self.max_concurrent_random_jobs)
+        self._tick_task = None
         self.is_queue_processor_running = False  # 队列处理器运行状态
         self._queue_processor_task: asyncio.Task | None = None
         self._active_queue_tasks: set[asyncio.Task] = set()
@@ -143,22 +142,19 @@ class RandomSearchService:
             self.scheduler.shutdown()
             logger.info("Pixiv 随机搜索服务已停止。")
 
-        if self._queue_processor_task and not self._queue_processor_task.done():
-            self._queue_processor_task.cancel()
-            try:
-                await self._queue_processor_task
-            except asyncio.CancelledError:
-                pass
-            except Exception as e:
-                logger.error(f"等待随机搜索队列处理器停止时出错: {e}")
+        tick = getattr(self, "_tick_task", None)
+        if tick is not None and tick is not asyncio.current_task():
+            await asyncio.gather(tick, return_exceptions=True)
+        processor = self._queue_processor_task
+        if processor and not processor.done():
+            processor.cancel()
+            await asyncio.gather(processor, return_exceptions=True)
         self._queue_processor_task = None
-        active_tasks = list(self._active_queue_tasks)
-        for task in active_tasks:
-            task.cancel()
-        if active_tasks:
-            await asyncio.gather(*active_tasks, return_exceptions=True)
-        self._active_queue_tasks.clear()
         self.is_queue_processor_running = False
+        while not self.task_queue.empty():
+            chat_id, token = self.task_queue.get_nowait()
+            await self._finish_item(chat_id, token)
+        self.execution_locks.clear()
 
     def _normalize_schedule_time(self, candidate: datetime) -> datetime:
         return normalize_schedule_time(
@@ -602,8 +598,9 @@ class RandomSearchService:
         if not self.client or not self._is_running:
             return
 
+        self._tick_task = asyncio.current_task()
         try:
-            # 启动队列处理器（如果尚未运行）
+            # Keep one dispatcher for the lifetime of the scheduler.
             if (
                 not self._queue_processor_task
                 or self._queue_processor_task.done()
@@ -625,12 +622,11 @@ class RandomSearchService:
 
             now = datetime.now()
 
-            pending_tasks = []
-
             for chat_id in groups:
-                # 初始化执行锁
-                if chat_id not in self.execution_locks:
-                    self.execution_locks[chat_id] = False
+                if not self._is_running or self.task_queue.full():
+                    break
+                if chat_id in self.execution_locks:
+                    continue
 
                 # 从数据库获取下次执行时间
                 next_execution_time = await asyncio.to_thread(
@@ -658,7 +654,7 @@ class RandomSearchService:
                     continue
 
                 # 检查是否到了运行时间且当前没有执行任务
-                if now >= next_execution_time and not self.execution_locks[chat_id]:
+                if now >= next_execution_time and chat_id not in self.execution_locks:
                     next_allowed_time = self._normalize_schedule_time(now)
                     if next_allowed_time != now:
                         await asyncio.to_thread(
@@ -668,89 +664,82 @@ class RandomSearchService:
                             f"群组 {chat_id}: 当前处于随机搜索静默时段，推迟到 {next_allowed_time}"
                         )
                         continue
-                    claim_token = await asyncio.to_thread(
-                        self._claim_execution, chat_id, now
-                    )
-                    if not claim_token:
-                        logger.info(f"群组 {chat_id}: 已有随机搜索执行领取，跳过本次入队")
-                        continue
-                    logger.info(f"群组 {chat_id}: 已领取随机搜索执行权，准备加入队列")
-                    pending_tasks.append((chat_id, claim_token))
-
-            # 将所有待执行的群组加入队列
-            for task_item in pending_tasks:
-                chat_id, claim_token = task_item
-                try:
-                    await self.task_queue.put(task_item)
-                    logger.info(f"群组 {chat_id}: 已加入随机搜索队列")
-                except Exception as e:
-                    await asyncio.to_thread(
-                        release_random_search_execution, chat_id, claim_token
-                    )
-                    logger.error(f"将群组 {chat_id} 加入队列失败: {e}")
-
+                    claim_token = await self._acquire_claim(chat_id, now)
+                    if claim_token and not self._enqueue(chat_id, claim_token):
+                        await asyncio.to_thread(release_random_search_execution, chat_id, claim_token)
         except Exception as e:
             logger.error(f"RandomSearchService 调度器 tick 出错: {e}")
+        finally:
+            self._tick_task = None
+
+    def _enqueue(self, chat_id, token):
+        if not self._is_running or self.task_queue.full() or chat_id in self.execution_locks:
+            return False
+        self.task_queue.put_nowait((chat_id, token))
+        self.execution_locks[chat_id] = False
+        return True
+
+    async def _acquire_claim(self, chat_id, *args):
+        # Cancellation cannot stop a SQLite call already running in a thread.
+        task = asyncio.create_task(asyncio.to_thread(self._claim_execution, chat_id, *args))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            token = await task
+            if token:
+                await asyncio.to_thread(release_random_search_execution, chat_id, token)
+            raise
 
     async def _task_queue_processor(self):
-        """
-        任务队列处理器，按全局并发上限派发队列中的搜索任务。
-        """
         logger.info("RandomSearchService 任务队列处理器开始运行")
+        workers = {
+            asyncio.create_task(self._queue_worker())
+            for _ in range(self.max_concurrent_random_jobs)
+        }
+        self._active_queue_tasks.update(workers)
         try:
-            while self._is_running:
-                try:
-                    task_item = await self.task_queue.get()
-                    if isinstance(task_item, tuple):
-                        chat_id, claim_token = task_item
-                    else:
-                        chat_id = task_item
-                        claim_token = None
-
-                    task = asyncio.create_task(
-                        self._process_queue_item(chat_id, claim_token)
-                    )
-                    self._active_queue_tasks.add(task)
-                    task.add_done_callback(self._active_queue_tasks.discard)
-
-                except asyncio.CancelledError:
-                    logger.info("RandomSearchService 任务队列处理器被取消")
-                    break
-                except Exception as e:
-                    logger.error(f"RandomSearchService 任务队列处理器出错: {e}")
-                    # 短暂延迟后继续处理下一个任务
-                    await asyncio.sleep(5)
+            await asyncio.gather(*workers)
+        except asyncio.CancelledError:
+            pass
         finally:
+            for task in workers:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            self._active_queue_tasks.difference_update(workers)
             self.is_queue_processor_running = False
             self._queue_processor_task = None
 
+    async def _queue_worker(self):
+        while self._is_running:
+            chat_id, token = await self.task_queue.get()
+            try:
+                await self._process_queue_item(chat_id, token)
+            except Exception:
+                logger.exception("Pixiv 随机推送任务未完成。")
+
+    async def _finish_item(self, chat_id, token):
+        try:
+            if token:
+                await asyncio.to_thread(release_random_search_execution, chat_id, token)
+        finally:
+            self.task_queue.task_done()
+
     async def _process_queue_item(self, chat_id: str, claim_token: str | None):
-        async with self.global_execution_semaphore:
+        try:
             group_lock = self._get_group_lock(chat_id)
-            if group_lock.locked() or self.execution_locks.get(chat_id, False):
-                logger.warning(f"群组 {chat_id} 已在执行状态，跳过本次任务")
-                if claim_token:
-                    await asyncio.to_thread(
-                        release_random_search_execution, chat_id, claim_token
-                    )
-                self.task_queue.task_done()
+            if self.execution_locks.get(chat_id):
                 return
-
+            if group_lock.locked():
+                self.execution_locks.pop(chat_id, None)
+                return
             async with group_lock:
-                if claim_token is None:
-                    claim_token = await asyncio.to_thread(
-                        self._claim_execution, chat_id
-                    )
-                    if not claim_token:
-                        logger.info(
-                            f"群组 {chat_id}: 已有随机搜索执行领取，跳过本次任务"
-                        )
-                        self.task_queue.task_done()
-                        return
-
                 self.execution_locks[chat_id] = True
-
                 try:
+                    if claim_token is None:
+                        claim_token = await self._acquire_claim(chat_id)
+                        if not claim_token:
+                            return
                     logger.info(f"开始执行群组 {chat_id} 的随机搜索")
                     await self.execute_search_for_group(chat_id)
 
@@ -783,11 +772,9 @@ class RandomSearchService:
                             f"为群组 {chat_id} 写入异常后的下次调度时间失败: {schedule_error}"
                         )
                 finally:
-                    self.execution_locks[chat_id] = False
-                    await asyncio.to_thread(
-                        release_random_search_execution, chat_id, claim_token
-                    )
-                    self.task_queue.task_done()
+                    self.execution_locks.pop(chat_id, None)
+        finally:
+            await self._finish_item(chat_id, claim_token)
 
     async def _cleanup_task(self):
         """定期清理过期记录的任务"""
@@ -859,17 +846,23 @@ class RandomSearchService:
         raw_tag: str,
         search_params: dict,
         page_limit: int,
-        all_illusts=None,
         page_count: int = 0,
         next_params=None,
+        seen_pages=None,
     ):
-        all_illusts = list(all_illusts or [])
+        # Previous rounds had no sendable results. Retain only this round's pages.
+        all_illusts = []
         next_params = next_params or search_params.copy()
-
+        seen_pages = deque(maxlen=64) if seen_pages is None else seen_pages
         while next_params:
+            cursor = repr(sorted(next_params.items()))
+            if cursor in seen_pages:
+                next_params = None
+                break
             if page_limit > 0 and page_count >= page_limit:
                 break
 
+            seen_pages.append(cursor)
             json_result = await self.client_wrapper.call_pixiv_api(
                 self.client.search_illust, **next_params
             )
@@ -916,7 +909,7 @@ class RandomSearchService:
         exclude_tags,
         all_illusts,
     ) -> RandomSearchExecutionResult:
-        initial_illusts = list(all_illusts)
+        initial_illusts = all_illusts
         logger.info(
             "标签 %s 的随机搜索发送缓存过滤统计: 累计未发送候选 %s 个，开始条件过滤。"
             % (raw_tag, len(initial_illusts))
@@ -979,67 +972,30 @@ class RandomSearchService:
                 "req_auth": True,
             }
 
-            deep_search_depth = self.pixiv_config.deep_search_depth
-            all_illusts, page_count, next_params = await self._fetch_tag_illusts(
-                chat_id, raw_tag, search_params, deep_search_depth
-            )
-
-            if not all_illusts and page_count == 0:
-                logger.info(f"标签 {raw_tag} 的随机搜索未返回结果。")
-                return RandomSearchExecutionResult(had_sendable_candidates=False)
-
-            # 记录找到的总数量，与 pixiv_deepsearch 保持一致
-            initial_count = len(all_illusts)
-            logger.info(
-                f"标签 {raw_tag} 的随机搜索完成，共获取 {page_count} 页，找到 {initial_count} 个插画，开始过滤处理..."
-            )
-
-            result = await self._send_tag_search_results(
-                chat_id,
-                session_id,
-                raw_tag,
-                display_tags,
-                exclude_tags,
-                all_illusts,
-            )
-            if not result.completed or result.had_sendable_candidates:
-                return result
-
-            current_depth = deep_search_depth
-            while self._empty_retry_enabled() and next_params:
-                retry_depth = resolve_retry_depth(
-                    current_depth, self._empty_retry_extra_depth()
-                )
-                if retry_depth == current_depth:
-                    break
-                logger.info(
-                    f"标签 {raw_tag} 在前 {page_count} 页无可发送作品，扩大搜索范围到 {retry_depth} 页"
-                )
-                all_illusts, page_count, next_params = await self._fetch_tag_illusts(
-                    chat_id,
-                    raw_tag,
-                    search_params,
-                    retry_depth,
-                    all_illusts=all_illusts,
-                    page_count=page_count,
-                    next_params=next_params,
-                )
-                logger.info(
-                    f"标签 {raw_tag} 的扩大搜索完成，共获取 {page_count} 页，找到 {len(all_illusts)} 个插画，重新过滤处理..."
+            depth = self.pixiv_config.deep_search_depth
+            # Use finite windows even when the search depth is configured as unlimited.
+            unlimited = depth == -1
+            limit = 3 if unlimited else min(max(1, depth), 50)
+            seen_pages = deque(maxlen=64)
+            page_count, next_params = 0, search_params
+            while True:
+                items, page_count, next_params = await self._fetch_tag_illusts(
+                    chat_id, raw_tag, search_params, limit, page_count, next_params, seen_pages
                 )
                 result = await self._send_tag_search_results(
-                    chat_id,
-                    session_id,
-                    raw_tag,
-                    display_tags,
-                    exclude_tags,
-                    all_illusts,
+                    chat_id, session_id, raw_tag, display_tags, exclude_tags, items
                 )
-                if not result.completed or result.had_sendable_candidates:
+                del items
+                if not result.completed or result.had_sendable_candidates or not next_params:
                     return result
-                current_depth = retry_depth
-
-            return result
+                if depth == 0 or (not unlimited and not self._empty_retry_enabled()):
+                    return result
+                extended = limit + 3 if unlimited else resolve_retry_depth(
+                    limit, self._empty_retry_extra_depth()
+                )
+                if extended == limit:
+                    return result
+                limit = extended
 
         except Exception as e:
             logger.error(f"为群组 {chat_id} 执行随机标签搜索时出错: {e}")
@@ -1154,17 +1110,6 @@ class RandomSearchService:
 
     async def force_execute_group(self, chat_id: str) -> bool:
         """强制执行指定群组的随机搜索（用于调试）"""
-        if chat_id not in self.execution_locks:
-            self.execution_locks[chat_id] = False
-
-        if self.execution_locks[chat_id] or self._get_group_lock(chat_id).locked():
-            logger.warning(f"群组 {chat_id} 已在执行状态，无法强制执行")
+        if self._get_group_lock(chat_id).locked():
             return False
-
-        try:
-            await self.task_queue.put((chat_id, None))
-            logger.info(f"群组 {chat_id} 已强制加入执行队列")
-            return True
-        except Exception as e:
-            logger.error(f"强制执行群组 {chat_id} 失败: {e}")
-            return False
+        return self._enqueue(chat_id, None)

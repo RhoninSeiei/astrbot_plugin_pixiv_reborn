@@ -1,6 +1,6 @@
 id: astrbot_plugin_pixiv_reborn
 name: astrbot_plugin_pixiv_reborn
 author: RhoninSeiei
-version: 1.8.0
+version: 1.8.1
 description: Pixiv 搜图、画师订阅和随机推送。使用 /pixiv 查看中文命令，支持群内引用单作品图片查询作者。
 repo: https://github.com/RhoninSeiei/astrbot_plugin_pixiv_reborn

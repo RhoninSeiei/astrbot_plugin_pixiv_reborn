@@ -112,7 +112,10 @@ def install_astrbot_import_stubs():
 
 
 def install_pixiv_utils_stub():
+    from unittest.mock import AsyncMock
+
     pixiv_utils_module = types.ModuleType("utils.pixiv_utils")
+    pixiv_utils_module.cleanup_pixiv_temp_files = AsyncMock()
 
     async def send_pixiv_image(*args, **kwargs):
         return None

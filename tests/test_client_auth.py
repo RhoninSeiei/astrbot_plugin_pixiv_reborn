@@ -114,6 +114,16 @@ class PixivClientAuthTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(fake_client.calls, 1)
 
+    async def test_short_server_expiry_caps_cache_without_extending_default(self):
+        wrapper = self.make_wrapper(import_client_module())
+        for ttl, expected in [(120, 90), ("3600", 1800), (None, 1800), ("bad", 1800)]:
+            wrapper._last_auth_success_at = None
+            wrapper.client_api.auth = lambda **kwargs: types.SimpleNamespace(
+                response=types.SimpleNamespace(expires_in=ttl)
+            )
+            self.assertTrue(await wrapper.authenticate())
+            self.assertEqual(wrapper._auth_ttl_seconds, expected)
+
     async def test_authenticate_recovers_from_transient_ssl_eof(self):
         client_module = import_client_module()
         fake_client = SequencedAuthClient(

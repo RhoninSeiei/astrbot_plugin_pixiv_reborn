@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api import logger
 
@@ -257,6 +258,22 @@ class IllustHandler:
             logger.error(f"Pixiv 插件：获取推荐作品时发生错误 - {e}")
             yield event.plain_result(REQUEST_FAILED)
 
+    def _paged_config(self, display_tag_str, exclude_tags):
+        return FilterConfig(
+            r18_mode=self.pixiv_config.r18_mode,
+            filter_r18g_only=self.pixiv_config.filter_r18g_only,
+            ai_filter_mode=self.pixiv_config.ai_filter_mode,
+            ai_detection_mode=self.pixiv_config.ai_detection_mode,
+            display_tag_str=display_tag_str,
+            return_count=self.pixiv_config.return_count,
+            logger=logger,
+            show_filter_result=self.pixiv_config.show_filter_result,
+            single_response_mode=self.pixiv_config.single_response_mode,
+            excluded_tags=exclude_tags or [],
+            forward_threshold=self.pixiv_config.forward_threshold,
+            show_details=self.pixiv_config.show_details,
+        )
+
     async def pixiv_and(self, event: AstrMessageEvent, tags: str = ""):
         """处理 /pixiv_and 命令，进行 AND 逻辑深度搜索"""
         # 清理标签字符串
@@ -319,11 +336,19 @@ class IllustHandler:
             )
 
         try:
-            all_illusts_from_first_tag = []
+            from ..utils.tag import PagedSample
+            config = self._paged_config(display_tag_str, exclude_tags)
+            sample = PagedSample(config)
+            required = {tag.lower() for tag in other_tags}
+            seen_pages = deque(maxlen=64)
             page_count = 0
             next_params = {}
 
-            while deepth == -1 or page_count < deepth:
+            while deepth == -1 or page_count < max(1, deepth):
+                cursor = repr(sorted(next_params.items()))
+                if cursor in seen_pages:
+                    break
+                seen_pages.append(cursor)
                 current_page_num = page_count + 1
                 try:
                     if page_count == 0:
@@ -363,7 +388,10 @@ class IllustHandler:
                         logger.info(
                             f"Pixiv 插件：AND 搜索 (阶段1: '{first_tag}') 第 {current_page_num} 页找到 {len(json_result.illusts)} 个插画。"
                         )
-                        all_illusts_from_first_tag.extend(json_result.illusts)
+                        sample.extend(
+                            item for item in json_result.illusts
+                            if required.issubset({tag.name.lower() for tag in item.tags})
+                        )
                     else:
                         logger.info(
                             f"Pixiv 插件：AND 搜索 (阶段1: '{first_tag}') 第 {current_page_num} 页没有找到插画。"
@@ -392,43 +420,8 @@ class IllustHandler:
                     logger.error(traceback.format_exc())
                     break
 
-            logger.info(
-                f"Pixiv 插件：AND 搜索 (阶段1: '{first_tag}') 完成，共获取 {len(all_illusts_from_first_tag)} 个插画，现在开始本地 AND 过滤..."
-            )
-
-            # 本地 AND 过滤
-            and_filtered_illusts = []
-            if all_illusts_from_first_tag:
-                required_other_tags_lower = {tag.lower() for tag in other_tags}
-                for illust in all_illusts_from_first_tag:
-                    illust_tags_lower = {tag.name.lower() for tag in illust.tags}
-                    # 检查是否包含所有其他必需标签 (第一个标签已通过 API 搜索保证存在)
-                    if required_other_tags_lower.issubset(illust_tags_lower):
-                        and_filtered_illusts.append(illust)
-
-            initial_count = len(and_filtered_illusts)
-            logger.info(
-                f"Pixiv 插件：本地 AND 过滤完成，找到 {initial_count} 个同时包含「{','.join(include_tags)}」所有标签的作品。"
-            )
-
-            # 使用统一的作品处理和发送函数
-            config = FilterConfig(
-                r18_mode=self.pixiv_config.r18_mode,
-                filter_r18g_only=self.pixiv_config.filter_r18g_only,
-                ai_filter_mode=self.pixiv_config.ai_filter_mode,
-                ai_detection_mode=self.pixiv_config.ai_detection_mode,
-                display_tag_str=display_tag_str,
-                return_count=self.pixiv_config.return_count,
-                logger=logger,
-                show_filter_result=self.pixiv_config.show_filter_result,
-                single_response_mode=self.pixiv_config.single_response_mode,
-                excluded_tags=exclude_tags or [],
-                forward_threshold=self.pixiv_config.forward_threshold,
-                show_details=self.pixiv_config.show_details,
-            )
-
             async for result in process_and_send_illusts(
-                and_filtered_illusts,  # 传入所有过滤后的作品，让process_and_send_illusts内部处理选择
+                sample,
                 config,
                 self.client,
                 event,
@@ -784,14 +777,21 @@ class IllustHandler:
             }
 
             # 执行初始搜索
-            all_illusts = []
+            from ..utils.tag import PagedSample
+            config = self._paged_config(display_tags, exclude_tags)
+            sample = PagedSample(config)
+            seen_pages = deque(maxlen=64)
             page_count = 0
             next_params = search_params.copy()
 
             # 循环获取多页结果
             while next_params:
                 # 限制页数
-                if deep_search_depth > 0 and page_count >= deep_search_depth:
+                cursor = repr(sorted(next_params.items()))
+                if cursor in seen_pages:
+                    break
+                seen_pages.append(cursor)
+                if deep_search_depth != -1 and page_count >= max(1, deep_search_depth):
                     break
 
                 # 搜索当前页
@@ -804,7 +804,7 @@ class IllustHandler:
                 # 收集当前页的插画
                 current_illusts = json_result.illusts
                 if current_illusts:
-                    all_illusts.extend(current_illusts)
+                    sample.extend(current_illusts)
                     page_count += 1
                     logger.info(
                         f"Pixiv 插件：已获取第 {page_count} 页，找到 {len(current_illusts)} 个插画"
@@ -816,7 +816,7 @@ class IllustHandler:
                         and not self.pixiv_config.single_response_mode
                     ):
                         yield event.plain_result(
-                            f"搜索进行中：已获取 {page_count} 页，共 {len(all_illusts)} 个结果..."
+                            f"搜索进行中：已获取 {page_count} 页，共 {sample.total} 个结果..."
                         )
                 else:
                     break
@@ -830,12 +830,12 @@ class IllustHandler:
                     await asyncio.sleep(0.5)  # 添加延迟，避免请求过快
 
             # 检查是否有结果
-            if not all_illusts:
+            if not sample.total:
                 yield event.plain_result(f"深度搜索未找到与「{tag_str}」相关的插画。")
                 return
 
             # 记录找到的总数量
-            initial_count = len(all_illusts)
+            initial_count = sample.total
             logger.info(
                 f"Pixiv 插件：深度搜索完成，共找到 {initial_count} 个插画，开始过滤处理..."
             )
@@ -844,24 +844,8 @@ class IllustHandler:
                     f"搜索完成！共获取 {page_count} 页，找到 {initial_count} 个结果，正在处理..."
                 )
 
-            # 使用统一的作品处理和发送函数
-            config = FilterConfig(
-                r18_mode=self.pixiv_config.r18_mode,
-                filter_r18g_only=self.pixiv_config.filter_r18g_only,
-                ai_filter_mode=self.pixiv_config.ai_filter_mode,
-                ai_detection_mode=self.pixiv_config.ai_detection_mode,
-                display_tag_str=display_tags,
-                return_count=self.pixiv_config.return_count,
-                logger=logger,
-                show_filter_result=self.pixiv_config.show_filter_result,
-                single_response_mode=self.pixiv_config.single_response_mode,
-                excluded_tags=exclude_tags or [],
-                forward_threshold=self.pixiv_config.forward_threshold,
-                show_details=self.pixiv_config.show_details,
-            )
-
             async for result in process_and_send_illusts(
-                all_illusts,  # 传入所有初始作品，让process_and_send_illusts内部处理过滤和选择
+                sample,
                 config,
                 self.client,
                 event,
@@ -1259,6 +1243,10 @@ class IllustHandler:
         pages_to_fetch = (
             int(args_list[2]) if len(args_list) > 2 and args_list[2].isdigit() else 5
         )
+
+        if not 1 <= pages_to_fetch <= 50:
+            yield event.plain_result("搜索页数须在 1 到 50 之间。")
+            return
 
         duration_map = {
             "day": "within_last_day",

@@ -1,10 +1,9 @@
 import asyncio
 import aiohttp
 import aiofiles
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 import io
 import shutil
-import subprocess
 import uuid
 import zipfile
 import tempfile
@@ -32,6 +31,13 @@ _context = None
 PIXIV_IMAGE_PROXY = "i.pixiv.re"
 MULTI_PAGE_FULL_LIMIT = 9
 MULTI_PAGE_OVERFLOW_COUNT = 3
+MAX_MEDIA_BYTES = 64 * 1024 * 1024
+MAX_CHAIN_BYTES = 96 * 1024 * 1024
+CHUNK_BYTES = 128 * 1024
+MAX_ZIP_BYTES = 384 * 1024 * 1024
+MAX_FRAMES = 1200
+_download_slots = asyncio.Semaphore(2)
+_animation_slot = asyncio.Semaphore(1)
 
 
 def init_pixiv_utils(client: AppPixivAPI, config: PixivConfig, temp_dir: Path, *, context=None):
@@ -227,9 +233,9 @@ async def _prepare_image_component(session: aiohttp.ClientSession, url_obj):
 
             if session is None:
                 continue
-            image_data = await download_image(session, image_url)
-            if image_data:
-                return await _build_image_from_bytes(image_data)
+            image = await _download_component(session, image_url)
+            if image:
+                return image
             logger.warning(
                 f"Pixiv 插件：图片下载失败(质量: {quality})。尝试下一个质量..."
             )
@@ -446,7 +452,7 @@ async def _build_image_from_bytes(img_data: bytes, ext: str = ".jpg") -> Image:
                 await f.write(img_data)
             logger.debug(f"Pixiv 插件：使用文件路径发送图片 - {file_path}")
             return Image.fromFileSystem(str(file_path))
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             try:
                 await asyncio.to_thread(file_path.unlink)
             except FileNotFoundError:
@@ -472,7 +478,14 @@ def _extract_pixiv_temp_paths(message_content) -> list[Path]:
         chain = message_content if isinstance(message_content, list) else []
 
     paths = []
-    for component in chain:
+    pending = list(chain)
+    while pending:
+        component = pending.pop()
+        if isinstance(component, (Nodes, Node)):
+            for key in ("nodes", "content"):
+                children = getattr(component, key, None)
+                if isinstance(children, list):
+                    pending.extend(children)
         raw_path = getattr(component, "path", None)
         if not raw_path:
             continue
@@ -501,46 +514,83 @@ async def cleanup_pixiv_temp_files(message_content) -> int:
     return removed
 
 
+def _file_image(path):
+    try:
+        return Image.fromFileSystem(str(path))
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+
+
+async def _download_component(session, image_url, headers=None):
+    file_mode = bool(
+        _temp_dir and _config.image_send_method == "file" and not _should_local_pil_compress()
+    )
+    data = await download_image(session, image_url, headers, file_mode=file_mode)
+    if isinstance(data, Path):
+        return _file_image(data)
+    if data:
+        return await _build_image_from_bytes(data)
+    return None
+
+
+async def _receive_media(response, file_mode):
+    if response.content_length is not None and response.content_length > MAX_MEDIA_BYTES:
+        raise ValueError("media exceeds byte limit")
+    path = Path(_temp_dir) / f"pixiv_{uuid.uuid4().hex}.jpg" if file_mode else None
+    complete = False
+    try:
+        async with AsyncExitStack() as stack:
+            if path:
+                output = await stack.enter_async_context(aiofiles.open(path, "wb"))
+            else:
+                output = stack.enter_context(io.BytesIO())
+            size = 0
+            async for chunk in response.content.iter_chunked(CHUNK_BYTES):
+                size += len(chunk)
+                if size > MAX_MEDIA_BYTES:
+                    raise ValueError("media exceeds byte limit")
+                if path:
+                    await output.write(chunk)
+                else:
+                    output.write(chunk)
+            if not size:
+                return None
+            result = path or output.getvalue()
+        complete = True
+        return result
+    finally:
+        if path and not complete:
+            path.unlink(missing_ok=True)
+
+
 async def download_image(
-    session: aiohttp.ClientSession, url: str, headers: dict = None
-) -> Optional[bytes]:
-    """
-    下载图片数据，支持反代和超时控制
-    """
+    session: aiohttp.ClientSession, url: str, headers: dict = None, *, file_mode=False
+) -> bytes | Path | None:
+    """Keep the original proxy observation and quality fallback for both sinks."""
+    result = None
     try:
         default_headers = {"Referer": "https://app-api.pixiv.net/"}
         if headers:
             default_headers.update(headers)
-        # 如果没有配置代理，使用图片反代 URL
-        use_image_proxy = (
-            bool(getattr(_config, "use_image_proxy", True)) if _config else True
-        ) and not bool(_config.proxy if _config else None)
+        use_image_proxy = bool(getattr(_config, "use_image_proxy", True)) and not _config.proxy
         actual_url = get_proxied_image_url(url, use_proxy=use_image_proxy)
-
-        # 添加超时控制
         timeout = aiohttp.ClientTimeout(total=45, connect=10, sock_read=30)
-
-        async with observed_get(
-            session,
-            actual_url,
-            context=_context,
-            headers=default_headers,
-            proxy=_config.proxy or None,
-            timeout=timeout,
+        async with _download_slots, observed_get(
+            session, actual_url, context=_context, headers=default_headers,
+            proxy=_config.proxy or None, timeout=timeout,
         ) as response:
-            if response.status == 200:
-                return await response.read()
-            else:
-                logger.warning(
-                    f"Pixiv 插件：图片下载失败，状态码: {response.status}, URL: {actual_url}"
-                )
+            if response.status != 200:
+                logger.warning(f"Pixiv 插件：图片下载失败，状态码: {response.status}")
                 return None
-
-    except asyncio.TimeoutError:
-        logger.warning(f"Pixiv 插件：图片下载超时 - {url}")
-        return None
-    except Exception as e:
-        logger.error(f"Pixiv 插件：图片下载异常 - {e}")
+            result = await _receive_media(response, file_mode)
+        return result
+    except (Exception, asyncio.CancelledError) as error:
+        if isinstance(result, Path):
+            result.unlink(missing_ok=True)
+        if isinstance(error, asyncio.CancelledError):
+            raise
+        logger.warning(f"Pixiv 插件：图片下载未完成: {type(error).__name__}")
         return None
 
 
@@ -574,18 +624,14 @@ async def process_ugoira_for_content(
 
         zip_url = metadata.zip_urls.medium
 
-        # 下载ZIP文件
-        zip_data = await download_image(session, zip_url)
-        if not zip_data:
-            return None
-
-        # 生成安全的文件名
-        safe_title = generate_safe_filename(illust.title, "ugoira")
-
-        # 尝试转换为GIF
-        gif_result = await _convert_ugoira_to_gif(
-            zip_data, metadata, safe_title, illust.id
-        )
+        async with _animation_slot:
+            archive = await download_image(session, zip_url, file_mode=True)
+            if not archive:
+                return None
+            try:
+                gif_result = await _convert_ugoira_to_gif(archive, metadata)
+            finally:
+                archive.unlink(missing_ok=True)
 
         if gif_result:
             # GIF转换成功
@@ -600,6 +646,8 @@ async def process_ugoira_for_content(
                 return {"gif_data": gif_data, "ugoira_info": ugoira_info}
 
             except Exception as e:
+                if isinstance(gif_data, Path):
+                    gif_data.unlink(missing_ok=True)
                 logger.error(f"Pixiv 插件：处理动图GIF时发生错误 - {e}")
                 return None
         else:
@@ -630,6 +678,16 @@ async def authenticate(client: AppPixivAPI) -> bool:
         return False
 
 
+def _local_size(component):
+    path = getattr(component, "path", None)
+    if path:
+        return Path(path).stat().st_size
+    source = getattr(component, "file", None)
+    if isinstance(source, str) and source.startswith("base64://"):
+        return (len(source) - 9) * 3 // 4
+    return 0
+
+
 async def send_pixiv_image(
     client: AppPixivAPI,
     event: Any,
@@ -656,30 +714,36 @@ async def send_pixiv_image(
 
     selected_count = get_illust_delivery_image_count(illust, send_all_pages)
     selected_sources = _select_illust_url_sources(illust, selected_count)
+    failure = "图片下载失败"
+    if show_details and detail_message:
+        failure += "，仅发送信息：\n" + detail_message
     if len(selected_sources) != selected_count:
-        yield event.plain_result(
-            "图片下载失败，仅发送信息：\n" + (detail_message or "")
-        )
+        yield event.plain_result(failure)
         return
 
     components = []
-    async with AsyncExitStack() as exit_stack:
-        session = None
-        for url_obj in selected_sources:
-            component = await _prepare_image_component(None, url_obj)
-            if component is None:
-                if session is None:
-                    session = await exit_stack.enter_async_context(
-                        aiohttp.ClientSession()
-                    )
-                component = await _prepare_image_component(session, url_obj)
-            if component is None:
-                await cleanup_pixiv_temp_files(components)
-                yield event.plain_result(
-                    "图片下载失败，仅发送信息：\n" + (detail_message or "")
-                )
-                return
-            components.append(component)
+    total_bytes = 0
+    try:
+        async with AsyncExitStack() as exit_stack:
+            session = None
+            for url_obj in selected_sources:
+                component = await _prepare_image_component(None, url_obj)
+                if component is None:
+                    if session is None:
+                        session = await exit_stack.enter_async_context(
+                            aiohttp.ClientSession()
+                        )
+                    component = await _prepare_image_component(session, url_obj)
+                if component is not None:
+                    components.append(component)
+                    total_bytes += _local_size(component)
+                if component is None or total_bytes > MAX_CHAIN_BYTES:
+                    await cleanup_pixiv_temp_files(components)
+                    yield event.plain_result(failure)
+                    return
+    except (Exception, asyncio.CancelledError):
+        await cleanup_pixiv_temp_files(components)
+        raise
 
     details = detail_message or ""
     if send_all_pages and int(getattr(illust, "page_count", 1) or 1) > MULTI_PAGE_FULL_LIMIT:
@@ -723,7 +787,7 @@ async def send_ugoira(
                 # 1. 先尝试使用标准Image组件发送GIF
                 logger.info(f"Pixiv 插件：使用标准Image组件发送GIF - ID: {illust.id}")
 
-                gif_comp = await _build_image_from_bytes(gif_data, ext=".gif")
+                gif_comp = await _gif_component(gif_data)
                 chain_content = [gif_comp]
                 if show_details and ugoira_info:
                     chain_content.append(Plain(ugoira_info))
@@ -739,150 +803,75 @@ async def send_ugoira(
         yield event.plain_result(REQUEST_FAILED)
 
 
-async def _convert_ugoira_to_gif(zip_data, metadata, safe_title, illust_id):
-    """
-    将动图ZIP文件转换为GIF格式
-    """
-    temp_dir = None
+async def _gif_component(data):
+    return _file_image(data) if isinstance(data, Path) else await _build_image_from_bytes(data, ext=".gif")
+
+
+def _extract_frames(archive, directory, frames):
+    if not 0 < len(frames) <= MAX_FRAMES:
+        raise ValueError("invalid frame count")
+    with zipfile.ZipFile(archive) as source:
+        members = source.infolist()
+        if len(members) > MAX_FRAMES or sum(m.file_size for m in members) > MAX_ZIP_BYTES:
+            raise ValueError("animation exceeds extraction budget")
+        lines = []
+        for index, frame in enumerate(frames):
+            names = [f"{stem}.{ext}" for stem in (
+                f"frame_{index:06d}", f"{index:06d}", f"frame_{index}"
+            ) for ext in ("jpg", "png")]
+            name = next((s for s in names if s in source.NameToInfo), None)
+            if not name:
+                raise ValueError("missing animation frame")
+            with source.open(name) as src, (directory / name).open("xb") as dst:
+                shutil.copyfileobj(src, dst, CHUNK_BYTES)
+            duration = int(getattr(frame, "delay", 100)) / 1000
+            lines.append(f"file '{name}'\nduration {duration}")
+        (directory / "frames.txt").write_text("\n".join(lines), encoding="utf-8")
+
+
+async def _run_ffmpeg(directory):
+    process = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-threads", "1",
+        "-filter_threads", "1", "-f", "concat", "-safe", "1", "-i", "frames.txt",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-gifflags", "+transdiff",
+        "-fs", str(MAX_MEDIA_BYTES), "output.gif", cwd=str(directory),
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
     try:
-        # 检查ffmpeg是否可用
-        try:
-            subprocess.run(
-                ["ffmpeg", "-version"], capture_output=True, check=True, timeout=10
-            )
-        except (
-            subprocess.CalledProcessError,
-            FileNotFoundError,
-            subprocess.TimeoutExpired,
-        ):
-            logger.warning("Pixiv 插件：ffmpeg不可用，无法转换动图为GIF")
-            return None
-
-        # 创建临时目录
-        temp_dir = tempfile.mkdtemp(prefix=f"pixiv_ugoira_{illust_id}_", dir=_temp_dir)
-
-        # 解压ZIP文件
-        zip_path = Path(temp_dir) / f"{safe_title}_{illust_id}.zip"
-        async with aiofiles.open(zip_path, "wb") as f:
-            await f.write(zip_data)
-
-        with zipfile.ZipFile(zip_path, "r") as zip_ref:
-            zip_ref.extractall(temp_dir)
-
-        # 检查帧数据
-        if not hasattr(metadata, "frames") or not metadata.frames:
-            logger.error("Pixiv 插件：动图元数据中缺少帧信息")
-            return None
-
-        # 创建帧列表文件
-        frames_dir = Path(temp_dir)
-        frame_files = []
-
-        # 先列出解压后的所有文件，找出实际的帧文件
-        list(frames_dir.glob("*.jpg")) + list(frames_dir.glob("*.png"))
-
-        for i, frame in enumerate(metadata.frames):
-            # 尝试多种可能的文件名格式
-            possible_names = [
-                f"frame_{i:06d}.jpg",
-                f"frame_{i:06d}.png",
-                f"{i:06d}.jpg",
-                f"{i:06d}.png",
-                f"frame_{i}.jpg",
-                f"frame_{i}.png",
-            ]
-
-            frame_file = None
-            for name in possible_names:
-                potential_file = frames_dir / name
-                if potential_file.exists():
-                    frame_file = potential_file
-                    break
-
-            if frame_file:
-                duration = getattr(frame, "delay", 100)  # 默认100ms
-                frame_files.append(f"file '{frame_file}'\nduration {duration / 1000}")
-            else:
-                logger.warning(
-                    f"Pixiv 插件：找不到帧文件 {i} (尝试了: {possible_names})"
-                )
-
-        if not frame_files:
-            logger.error("Pixiv 插件：没有找到有效的帧文件")
-            return None
-
-        # 创建ffmpeg输入文件
-        concat_file = Path(temp_dir) / "frames.txt"
-        concat_content = "\n".join(frame_files)
-        async with aiofiles.open(concat_file, "w", encoding="utf-8") as f:
-            await f.write(concat_content)
-
-        # 输出GIF路径
-        output_gif = Path(temp_dir) / f"{safe_title}_{illust_id}.gif"
-
-        # 使用ffmpeg转换GIF
-        cmd = [
-            "ffmpeg",
-            "-y",  # 覆盖输出文件
-            "-f",
-            "concat",  # 使用concat demuxer
-            "-safe",
-            "0",  # 允许不安全的路径
-            "-i",
-            str(concat_file),  # 输入文件列表
-            "-vf",
-            "scale=trunc(iw/2)*2:trunc(ih/2)*2",  # 确保尺寸为偶数
-            "-gifflags",
-            "+transdiff",  # 优化GIF
-            str(output_gif),  # 输出文件
-        ]
-
-        # 使用 asyncio.create_subprocess_exec 替代 subprocess.run
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            cwd=str(temp_dir),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-
-        try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60)
-        except asyncio.TimeoutError:
-            process.kill()
-            await process.communicate()
-            logger.error("Pixiv 插件：ffmpeg转换超时")
-            return None
-
-        if process.returncode != 0:
-            logger.error(f"Pixiv 插件：ffmpeg转换失败 - {stderr.decode()}")
-            return None
-
-        if not output_gif.exists():
-            logger.error("Pixiv 插件：GIF文件未生成")
-            return None
-
-        # 读取GIF文件为字节数据
-        try:
-            with open(output_gif, "rb") as f:
-                gif_data = f.read()
-
-            return gif_data, {"frames": len(metadata.frames), "size": len(gif_data)}
-        except Exception as e:
-            logger.error(f"Pixiv 插件：读取GIF文件失败 - {e}")
-            return None
-
-    except subprocess.TimeoutExpired:
-        logger.error("Pixiv 插件：ffmpeg转换超时")
-        return None
-    except Exception as e:
-        logger.error(f"Pixiv 插件：转换动图为GIF时发生错误 - {e}")
-        return None
+        return await asyncio.wait_for(process.wait(), timeout=60)
     finally:
-        if temp_dir:
-            try:
-                await asyncio.to_thread(shutil.rmtree, temp_dir, True)
-            except Exception as e:
-                logger.warning(f"Pixiv 插件：清理动图临时目录失败 - {e}")
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
+async def _convert_ugoira_to_gif(archive, metadata):
+    if not shutil.which("ffmpeg"):
+        logger.warning("Pixiv 插件：ffmpeg 不可用。")
+        return None
+    directory = Path(tempfile.mkdtemp(prefix="pixiv_ugoira_", dir=_temp_dir))
+    try:
+        frames = metadata.frames
+        # Drain the worker before reclaiming its directory on cancellation.
+        task = asyncio.create_task(asyncio.to_thread(_extract_frames, archive, directory, frames))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        if await _run_ffmpeg(directory):
+            return None
+        output = directory / "output.gif"
+        size = output.stat().st_size
+        if not 0 < size < MAX_MEDIA_BYTES:
+            return None
+        info = {"frames": len(frames), "size": size}
+        if _config.image_send_method == "file":
+            return output.replace(directory.parent / f"pixiv_{uuid.uuid4().hex}.gif"), info
+        return await asyncio.to_thread(output.read_bytes), info
+    finally:
+        await asyncio.to_thread(shutil.rmtree, directory, True)
 
 
 async def send_forward_message(
@@ -936,7 +925,9 @@ async def send_forward_message(
         nodes_list = []
         if summary_text and i == 0:
             nodes_list.append(Node(name=nickname, content=[Plain(summary_text)]))
-        async with aiohttp.ClientSession() as session:
+        total_bytes = 0
+        async with AsyncExitStack() as preparing, aiohttp.ClientSession() as session:
+            preparing.push_async_callback(cleanup_pixiv_temp_files, nodes_list)
             for item_type, img, url_obj, detail_message in batch_items:
                 if item_type == "ugoira":
                     # 使用通用函数处理动图
@@ -947,7 +938,7 @@ async def send_forward_message(
                         # 成功获取到GIF内容
                         gif_data = content["gif_data"]
                         ugoira_info = content["ugoira_info"]
-                        gif_comp = await _build_image_from_bytes(gif_data, ext=".gif")
+                        gif_comp = await _gif_component(gif_data)
                         node_content = [gif_comp]
                         if _config.show_details and ugoira_info:
                             node_content.append(Plain(ugoira_info))
@@ -980,10 +971,8 @@ async def send_forward_message(
                         logger.info(
                             f"Pixiv 插件：转发消息尝试发送图片，质量: {quality}, URL: {image_url}"
                         )
-                        img_data = await download_image(session, image_url, headers)
-                        if img_data:
-                            # 直接使用字节数据发送图片，避免文件系统路径问题
-                            img_comp = await _build_image_from_bytes(img_data)
+                        img_comp = await _download_component(session, image_url, headers)
+                        if img_comp:
                             node_content.append(img_comp)
                             image_sent = True
                             break  # 成功下载，跳出质量循环
@@ -1000,6 +989,11 @@ async def send_forward_message(
 
                 node = Node(name=nickname, content=node_content)
                 nodes_list.append(node)
+                total_bytes += sum(_local_size(part) for part in node_content if isinstance(part, Image))
+                if total_bytes > MAX_CHAIN_BYTES:
+                    yield event.plain_result("图片下载失败：本批图片总体积超出限制。")
+                    return
+            preparing.pop_all()
         if nodes_list:
             nodes_obj = Nodes(nodes=nodes_list)
             yield event.chain_result([nodes_obj])

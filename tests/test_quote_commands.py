@@ -110,6 +110,8 @@ class QuoteCommandsTest(unittest.IsolatedAsyncioTestCase):
 
         class Sent:
             chat_id, illust_id = Field(), Field()
+            sent_at = Field()
+            _meta = types.SimpleNamespace(database=types.SimpleNamespace(is_closed=lambda: False))
 
             @classmethod
             def select(cls, *args):
@@ -117,7 +119,15 @@ class QuoteCommandsTest(unittest.IsolatedAsyncioTestCase):
 
             @classmethod
             def where(cls, condition):
-                return [types.SimpleNamespace(illust_id=value) for value in test.sent]
+                return cls
+
+            @classmethod
+            def tuples(cls):
+                return cls
+
+            @classmethod
+            def iterator(cls):
+                return iter((value, None) for value in test.sent)
 
         sys.modules[f"{PACKAGE}.utils.database"] = module(
             f"{PACKAGE}.utils.database", SentIllust=Sent,

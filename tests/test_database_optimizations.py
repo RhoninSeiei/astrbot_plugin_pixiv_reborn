@@ -49,6 +49,35 @@ def import_database_for_temp_dir(temp_dir):
 
 
 class DatabaseOptimizationTest(unittest.TestCase):
+    def test_large_history_lookup_is_chunked_and_keeps_unrelated_records(self):
+        from types import SimpleNamespace as Obj
+        with tempfile.TemporaryDirectory() as root:
+            database = import_database_for_temp_dir(root)
+            database.initialize_database()
+            for group, key in [("A", 1), ("A", 405), ("A", 1100), ("B", 2)]:
+                database.add_sent_illust(key, group)
+            items = [Obj(id=i) for i in range(1, 1201)]
+            unseen, recent = database.partition_sent_illusts(items, "A")
+            self.assertEqual(len(unseen), 1197)
+            self.assertEqual({x.id for x in recent}, {1, 405, 1100})
+            self.assertEqual([item.id for item in database.filter_sent_illusts(items, "A")],
+                             [item.id for item in unseen])
+            self.assertTrue(database.is_illust_sent(2, "B"))
+
+    def test_short_reads_release_owned_connections_but_not_callers(self):
+        with tempfile.TemporaryDirectory() as root:
+            database = import_database_for_temp_dir(root)
+            database.initialize_database()
+            try:
+                database.get_all_subscriptions()
+                self.assertTrue(database.db.is_closed())
+                with database.db.connection_context():
+                    database.list_subscriptions("test")
+                    self.assertFalse(database.db.is_closed())
+                    self.assertLessEqual(abs(database.db.execute_sql("PRAGMA cache_size").fetchone()[0]), 4096)
+            finally:
+                database.db.close()
+
     def tearDown(self):
         sys.modules.pop("utils.database", None)
         utils_module = sys.modules.get("utils")

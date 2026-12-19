@@ -1,4 +1,6 @@
 import os
+import re
+import time
 import shutil
 import asyncio
 from astrbot.api import logger
@@ -11,53 +13,31 @@ from .access_policy import is_bot_admin
 from .proxy_observation import REQUEST_FAILED
 
 
+def _expire_media(temp_dir: Path, max_files: int):
+    # Only reclaim stale media owned by this plugin, never recent concurrent sends.
+    now = time.time()
+    for path in temp_dir.iterdir():
+        if not re.fullmatch(r"pixiv_(?:[0-9a-f]{32}\.(?:jpg|gif)|ugoira_[\w-]+)", path.name):
+            continue
+        try:
+            if path.is_symlink() or now - path.stat().st_mtime < 3600:
+                continue
+            if path.is_file():
+                path.unlink()
+            elif path.name.startswith("pixiv_ugoira_"):
+                shutil.rmtree(path)
+            else:
+                continue
+            max_files -= 1
+            if max_files <= 0:
+                break
+        except OSError:
+            logger.warning("Pixiv 临时文件清理失败。")
+
+
 async def clean_temp_dir(temp_dir: Path, max_files: int = 20) -> None:
-    """
-    异步清理临时目录，保持文件数量在指定限制内。
-
-    Args:
-        temp_dir: 要清理的目录的 Path 对象。
-        max_files: 最大保留文件数量。
-    """
-    if not temp_dir.exists():
-        return
-
-    try:
-        # 使用 asyncio.to_thread 进行异步文件操作
-        entries = await asyncio.to_thread(_get_temp_entries, temp_dir)
-
-        if len(entries) > max_files:
-            # 按创建时间排序，删除最旧的文件
-            entries_to_delete = await asyncio.to_thread(_sort_files_by_ctime, entries)
-            num_to_delete = len(entries_to_delete) - max_files
-
-            for i in range(num_to_delete):
-                target = entries_to_delete[i]
-                try:
-                    if os.path.isdir(target):
-                        await asyncio.to_thread(shutil.rmtree, target, True)
-                    else:
-                        await asyncio.to_thread(os.remove, target)
-                    logger.debug(f"[PixivPlugin] 已删除临时项: {target}")
-                except OSError as e:
-                    logger.warning(f"[PixivPlugin] 删除临时项失败: {target}，原因: {e}")
-
-            logger.info(
-                f"[PixivPlugin] 临时目录清理完成，删除了 {num_to_delete} 个条目"
-            )
-
-    except Exception as e:
-        logger.error(f"[PixivPlugin] 清理临时目录时发生错误: {e}", exc_info=True)
-
-
-def _get_temp_entries(temp_dir: Path) -> list[str]:
-    """获取临时目录中的所有条目路径（文件和目录）。"""
-    return [str(f) for f in temp_dir.iterdir()]
-
-
-def _sort_files_by_ctime(files: list[str]) -> list[str]:
-    """按创建时间排序文件列表"""
-    return sorted(files, key=lambda x: os.path.getctime(x))
+    if temp_dir and temp_dir.is_dir():
+        await asyncio.to_thread(_expire_media, temp_dir, max_files)
 
 
 async def smart_clean_temp_dir(

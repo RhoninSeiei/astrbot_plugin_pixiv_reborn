@@ -79,6 +79,21 @@ class DeliveryCommandsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("维护人员", (await self.run_command(action, "10"))[0])
         self.assertEqual(self.ledger.status(self.session, [10])[10]["state"], "pending")
 
+    async def test_pages_are_stable_scoped_and_admin_only(self):
+        self.ledger.begin(self.session, list(range(1, 44)))
+        self.unknown("other:GroupMessage:42")
+        first = (await self.run_command("delivery_status"))[0]
+        second = (await self.run_command("delivery_status", "2"))[0]
+        last = (await self.run_command("delivery_status", "3"))[0]
+        self.assertIn("43 项", first)
+        self.assertIn("第 2/3 页", second)
+        self.assertIn("第 3/3 页", last)
+        self.assertEqual([int(line.split("：")[0]) for page in (first, second, last)
+                          for line in page.splitlines() if line[:1].isdigit()], list(range(1, 44)))
+        self.assertIn("超出", (await self.run_command("delivery_status", "4"))[0])
+        self.event.get_sender_id = lambda: "8"
+        self.assertIn("仅机器人管理员", (await self.run_command("delivery_status", "2"))[0])
+
     async def test_storage_failure_does_not_report_success(self):
         with patch.object(self.ledger, "unresolved", side_effect=OSError("disk")):
             self.assertIn("未解除防重限制", (await self.run_command("delivery_status"))[0])
